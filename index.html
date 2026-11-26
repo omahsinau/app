@@ -1386,6 +1386,11 @@ function pickSet(form, name, id) { const hid = form.querySelector(`input[type=hi
 const pickNorm = v => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
 /* cari langsung di tabel: baris <tr data-q="…">. Baris data-hide="1" (tersaring chip) tetap tampil bila cocok dengan pencarian */
 const lfMatch = (q, text) => pickNorm(q).split(' ').filter(Boolean).every(w => String(text || '').includes(w));
+function cardFilter(inp, sel) {
+  const q = pickNorm(inp.value), box = $(sel); if (!box) return; let n = 0;
+  box.querySelectorAll(':scope > [data-q]').forEach(c => { const ok = !q || lfMatch(q, c.dataset.q); c.style.display = ok ? '' : 'none'; if (ok) n++; });
+  const c = $(sel + 'N'); if (c) c.textContent = q ? n + ' cocok' : '';
+}
 function liveFilter(inp, sel) {
   const q = pickNorm(inp.value), tb = $(sel); if (!tb) return;
   let n = 0;
@@ -1437,11 +1442,14 @@ const feeLvMap = r => pj(r && r.feeLv, {}) || {};
 function feeBase(r, i) { if (!r) return 0; const v = feeLvMap(r)[i]; return i > 0 && v !== undefined && v !== '' ? (+v || 0) : (+r.fee || 0); }
 function feeOfRow(g, r) { if (!r) return 0; return r.guruId ? (+r.fee || 0) : feeBase(r, levelIdx(g)); }
 const nKhusus = g => D('FeeTentor').filter(r => r.guruId === (g && g.id)).length;
-/* jenis sesi dari tipe jadwal (atau paket anak bila sesi tambahan) + jumlah & jenjang anak yang hadir */
-function jenisSesi(kids, j) {
-  const tipe = String((j && j.tipe) || ''), kat = kids.map(k => (paketById(k.paketId) || {}).kategori || '');
-  let jenis = /klasikal|rombel/i.test(tipe) ? 'Klasikal' : /home/i.test(tipe) ? 'Home Visit' : /rumah/i.test(tipe) ? 'Privat' : /privat/i.test(tipe) ? 'Privat Bimbel' : '';
-  if (!jenis) jenis = kat.includes('Home Visit') ? 'Home Visit' : kat.includes('Privat Home') ? 'Privat' : kat.some(k => /^Privat/.test(k)) ? 'Privat Bimbel' : 'Klasikal';
+/* jenis fee mengikuti PAKET ANAK (klasikal / privat bimbel / privat rumah / home visit).
+   Tipe jadwal hanya dipakai bila paket anak belum diisi. Anak beda paket dalam 1 sesi → dihitung terpisah. */
+const jenisTipe = tipe => { tipe = String(tipe || ''); return /klasikal|rombel/i.test(tipe) ? 'Klasikal' : /home/i.test(tipe) ? 'Home Visit' : /rumah/i.test(tipe) ? 'Privat' : /privat/i.test(tipe) ? 'Privat Bimbel' : ''; };
+const jenisKid = k => { const p = paketById(k && k.paketId) || {}, t = (p.kategori || '') + ' ' + (p.nama || ''); return /home\s*visit/i.test(t) ? 'Home Visit' : /privat\s*(home|rumah)|\brumah\b/i.test(t) ? 'Privat' : /privat/i.test(t) ? 'Privat Bimbel' : /klasikal|rombel/i.test(t) ? 'Klasikal' : ''; };
+function jenisSesi(kids, j, forced) {
+  const kat = kids.map(jenisKid);
+  let jenis = forced || jenisTipe(j && j.tipe);
+  if (!jenis) jenis = kat.includes('Home Visit') ? 'Home Visit' : kat.includes('Privat') ? 'Privat' : kat.includes('Privat Bimbel') ? 'Privat Bimbel' : 'Klasikal';
   const jj = [...new Set(kids.map(k => k.jenjang).filter(x => JJ_ORDER.includes(x)))].sort((a, b) => JJ_ORDER.indexOf(a) - JJ_ORDER.indexOf(b));
   return { jenis, n: kids.reduce((t, k) => t + Math.max(1, splitNama(k.nama).length), 0), jj: jj.length ? jj : ['SD'], top: jj[jj.length - 1] || 'SD' };
 }
@@ -2116,11 +2124,12 @@ function rekapGuruKelas() {
   const p = S.f.rgP || gajiNow();
   const ab = D('Absensi').filter(a => inGaji(a.tanggal, p));
   const gs = D('Guru').filter(g => ab.some(a => a.guruId === g.id)).sort((a, b) => a.nama.localeCompare(b.nama));
-  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('rgP',this.value)">${gajiOptions(p)}</select><span class="small muted">Ringkasan tiap guru: kelas apa saja yang dihadiri & berapa sesi.</span><div class="spacer"></div><button class="btn ghost" onclick="csvRekapGuru('${p}')">${ic('download')} CSV</button></div></div>
-  ${gs.map(g => { const ses = groupSesiJAdm(ab.filter(a => a.guruId === g.id)); const by = {}; ses.forEach(x => { const l = jadwalLabel(x); (by[l.key] = by[l.key] || { label: l.label, n: 0, hadir: 0, tgl: [] }); by[l.key].n++; by[l.key].hadir += x.siswa.length; by[l.key].tgl.push(x.tanggal); });
-    return `<div class="card"><div class="card-head"><h3>${esc(g.nama)}</h3>${levelBadge(g)}<div class="spacer"></div><span class="badge b-ink">${ses.length} sesi</span></div>
+  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('rgP',this.value)">${gajiOptions(p)}</select><input class="input" style="max-width:230px" placeholder="🔍 Cari nama guru / kelas / siswa…" value="${esc(S.f.rgQ || '')}" oninput="S.f.rgQ=this.value;cardFilter(this,'#rgList')"><span class="small muted" id="rgListN"></span><span class="small muted">Ringkasan tiap guru: kelas apa saja yang dihadiri & berapa sesi.</span><div class="spacer"></div><button class="btn ghost" onclick="csvRekapGuru('${p}')">${ic('download')} CSV</button></div></div>
+  <div id="rgList">${gs.map(g => { const ses = groupSesiJAdm(ab.filter(a => a.guruId === g.id)); const by = {}; ses.forEach(x => { const l = jadwalLabel(x); (by[l.key] = by[l.key] || { label: l.label, n: 0, hadir: 0, tgl: [] }); by[l.key].n++; by[l.key].hadir += x.siswa.length; by[l.key].tgl.push(x.tanggal); });
+    const qt = pickNorm([g.nama, g.id, ...Object.values(by).map(r => r.label), ...[...new Set(ses.flatMap(x => x.siswa))].map(id => siswaById(id).nama)].join(' ')), q = S.f.rgQ || '';
+    return `<div class="card" data-q="${esc(qt)}"${q && !lfMatch(q, qt) ? ' style="display:none"' : ''}><div class="card-head"><h3>${esc(g.nama)}</h3>${levelBadge(g)}<div class="spacer"></div><span class="badge b-ink">${ses.length} sesi</span></div>
     <div class="table-wrap"><table class="t"><thead><tr><th>Kelas</th><th class="c">Sesi</th><th class="c">Kehadiran siswa</th><th>Tanggal</th></tr></thead><tbody>
-    ${Object.values(by).sort((a, b) => b.n - a.n).map(r => `<tr><td><b>${esc(r.label)}</b></td><td class="c num"><b>${r.n}</b></td><td class="c num">${r.hadir}</td><td class="small muted">${[...new Set(r.tgl)].sort().map(t => +t.slice(8) + '/' + +t.slice(5, 7)).join(', ')}</td></tr>`).join('')}</tbody></table></div></div>`; }).join('') || '<div class="card"><div class="empty">Belum ada sesi di bulan ini</div></div>'}`;
+    ${Object.values(by).sort((a, b) => b.n - a.n).map(r => `<tr><td><b>${esc(r.label)}</b></td><td class="c num"><b>${r.n}</b></td><td class="c num">${r.hadir}</td><td class="small muted">${[...new Set(r.tgl)].sort().map(t => +t.slice(8) + '/' + +t.slice(5, 7)).join(', ')}</td></tr>`).join('')}</tbody></table></div></div>`; }).join('') || '<div class="card"><div class="empty">Belum ada sesi di bulan ini</div></div>'}</div>`;
 }
 function groupSesiJAdm(rows) { const g = groupSesi(rows); g.forEach(x => { const r = rows.find(a => sesiKey(a) === x.key); x.jadwalId = r ? r.jadwalId || '' : ''; }); return g; }
 function csvRekapGuru(p) {
@@ -2136,9 +2145,9 @@ function csvSesi(p) {
 function absRekap() {
   const p = S.f.absP || thisPeriod();
   const rows = D('Siswa').filter(s => s.status === 'Aktif' || D('Absensi').some(a => a.siswaId === s.id && a.tanggal.startsWith(p))).sort((a, b) => a.nama.localeCompare(b.nama)).map(s => ({ s, c: absMonth(s.id, p) }));
-  return `<div class="card"><div class="card-head"><select class="input" style="max-width:200px" onchange="setF('absP',this.value)">${monthOptions(p)}</select><div class="spacer"></div><button class="btn ghost" onclick="csvAbs('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
-  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Sesi hadir</th><th>Guru</th></tr></thead><tbody>
-  ${rows.map(({ s, c }) => `<tr style="cursor:pointer" onclick="absDetail('${s.id}','${p}')"><td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(kelasLabel(s))}</div></td><td class="small">${esc(paketNama(s) || '-')}</td><td class="c num ${c.total ? 'cell-ok' : 'cell-no'}">${c.total}</td><td class="small">${[...new Set(c.rows.map(r => guruById(r.guruId).nama))].map(esc).join(', ') || '-'}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Belum ada data</div></td></tr>'}
+  return `<div class="card"><div class="card-head"><select class="input" style="max-width:200px" onchange="setF('absP',this.value)">${monthOptions(p)}</select><input class="input" style="max-width:240px" placeholder="🔍 Cari siswa / paket / guru…" value="${esc(S.f.arQ || '')}" oninput="S.f.arQ=this.value;liveFilter(this,'#arBody')"><span class="small muted" id="arBodyN"></span><div class="spacer"></div><button class="btn ghost" onclick="csvAbs('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Sesi hadir</th><th>Guru</th></tr></thead><tbody id="arBody">
+  ${rows.map(({ s, c }) => `<tr style="cursor:pointer" onclick="absDetail('${s.id}','${p}')"${lfAttr([s.nama, s.id, s.panggilan, paketNama(s), ...c.rows.map(r => guruById(r.guruId).nama)].join(' '), 0, S.f.arQ || '')}><td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(kelasLabel(s))}</div></td><td class="small">${esc(paketNama(s) || '-')}</td><td class="c num ${c.total ? 'cell-ok' : 'cell-no'}">${c.total}</td><td class="small">${[...new Set(c.rows.map(r => guruById(r.guruId).nama))].map(esc).join(', ') || '-'}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Belum ada data</div></td></tr>'}
   </tbody></table></div></div>`;
 }
 function absDetail(sid, p) {
@@ -2660,9 +2669,9 @@ function jadwalOfSesi(x, rows) {
   const jid = (rows.find(r => r.jadwalId) || {}).jadwalId;
   return D('Jadwal').find(j => j.id === jid) || jadwalOn(D('Jadwal'), x.tanggal).find(j => j.guruId === x.guruId && j.jamMulai === x.jam) || null;
 }
-function sesiHonor(g, x, rows) {
-  const kids = x.siswa.map(siswaById), dur = Math.max(1 / 2, ...rows.map(durasiOf)), j = jadwalOfSesi(x, rows);
-  const info = jenisSesi(kids, j), f = findFee(info, dur, g), fee = feeOfRow(g, f.row);
+function sesiHonor(g, x, rows, jn, j0) {
+  const kids = x.siswa.map(siswaById), dur = Math.max(1 / 2, ...rows.map(durasiOf)), j = j0 !== undefined ? j0 : jadwalOfSesi(x, rows);
+  const info = jenisSesi(kids, j, jn), f = findFee(info, dur, g), fee = feeOfRow(g, f.row);
   return { info, row: f.row, dur, fee, exact: f.exact, honor: Math.round(fee * f.mult), transport: f.row ? (+f.row.transport || 0) : 0, j };
 }
 const tambahanOf = rec => (pj(rec && rec.tambahan, []) || []).filter(t => t && t.nama);
@@ -2672,14 +2681,18 @@ function gajiCalc(g, p) {
   if (rec && rec.tanggalBayar && rec.rincian) return gajiFromRec(rec);
   const rows = D('Absensi').filter(a => a.guruId === g.id && inGaji(a.tanggal, p));
   const by = {}, tr = {};
-  groupSesiJAdm(rows).forEach(x => {
-    const rr = rows.filter(a => sesiKey(a) === x.key), h = sesiHonor(g, x, rr);
+  groupSesiJAdm(rows).forEach(x0 => {
+    const rr0 = rows.filter(a => sesiKey(a) === x0.key), j0 = jadwalOfSesi(x0, rr0), jt = jenisTipe(j0 && j0.tipe), parts = {};
+    x0.siswa.forEach(id => { const jn = jenisKid(siswaById(id)) || jt || 'Klasikal'; (parts[jn] = parts[jn] || []).push(id); });
+    Object.keys(parts).forEach(jn => {
+    const x = Object.assign({}, x0, { siswa: parts[jn] }), rr = rr0.filter(a => parts[jn].includes(a.siswaId)), h = sesiHonor(g, x, rr, jn, j0);
     const who = h.info.jenis === 'Klasikal' ? (h.j ? `${h.j.tanggal ? fmtDate(h.j.tanggal) : h.j.hari} ${h.j.jamMulai}${h.j.lokasi ? ' · ' + h.j.lokasi : ''}` : 'Sesi tambahan') : x.siswa.map(id => siswaById(id).nama).sort().join(', ');
     const lbl = h.row ? feeRowLabel(h.row) + (h.row.guruId ? ' (fee khusus)' : '') : `${h.info.jenis} · ${h.info.n} anak · ${h.info.jj.join(' & ')} (fee belum diatur)`;
     const key = [lbl, who, h.fee, h.exact ? 's' : 'j'].join('|');
     const L = by[key] = by[key] || { nama: who, paket: lbl, satuan: h.exact ? 'Per sesi' : 'Per jam', n: 0, jam: 0, fee: h.fee, honor: 0, transport: 0, ids: {} };
     L.n++; L.jam += h.dur; L.honor += h.honor; x.siswa.forEach(id => L.ids[id] = 1);
     if (h.transport) x.siswa.forEach(id => { if (!tr[id] || h.transport > tr[id].amt) tr[id] = { amt: h.transport, key }; });
+    });
   });
   Object.values(tr).forEach(t => by[t.key].transport += t.amt);
   const lines = Object.values(by).map(l => ({ nama: l.nama, paket: l.paket, satuan: l.satuan, n: l.n, jam: Math.round(l.jam * 100) / 100, anak: Object.keys(l.ids).length, fee: l.fee, honor: l.honor, transport: l.transport })).sort((a, b) => b.honor - a.honor);
@@ -2704,7 +2717,7 @@ function pgGaji() {
     <input class="input" style="max-width:220px" placeholder="🔍 Cari nama guru…" value="${esc(q)}" oninput="S.f.gjQ=this.value;liveFilter(this,'#gjBody')"><span class="small muted" id="gjBodyN"></span>
     <select class="input" style="max-width:170px" title="Urutan" onchange="setF('gjSort',this.value)">${optList([['abc', 'Nama A–Z'], ['belum', 'Belum dibayar dulu'], ['total', 'Total terbesar']], so)}</select>
     <div class="spacer"></div><button class="btn ghost" onclick="csvGaji('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
-  <p class="small muted" style="margin-bottom:8px">Honor dihitung <b>per sesi</b> dari tabel <b>Fee Tentor</b> (Paket & Fee Tentor): jenis kelas × <b>jumlah anak yang hadir</b> × jenjang siswa × durasi · fee khusus tentor didahulukan · + transport privat rumah · + komponen tambahan (admin, bonus, lemburan, tunjangan) − potongan. Saat ditandai <b>Bayar</b>, rincian dikunci jadi slip.</p>
+  <p class="small muted" style="margin-bottom:8px">Honor dihitung <b>per sesi</b> dari tabel <b>Fee Tentor</b> (Paket & Fee Tentor): jenis kelas (mengikuti <b>paket anak</b>) × <b>jumlah anak yang hadir</b> × jenjang siswa × durasi · fee khusus tentor didahulukan · + transport privat rumah · + komponen tambahan (admin, bonus, lemburan, tunjangan) − potongan. Saat ditandai <b>Bayar</b>, rincian dikunci jadi slip.</p>
   <div class="table-wrap"><table class="t"><thead><tr><th>Guru</th><th class="c">Pertemuan</th><th class="r">Honor</th><th class="r">Transport</th><th class="r">Tambahan</th><th class="r">Potongan</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody id="gjBody">
   ${rows.map(({ g, c }) => `<tr class="${c.paid || !c.total ? '' : 'unpaid'}"${lfAttr([g.nama, g.id, levelOf(g)].join(' '), 0, q)}><td><b>${esc(g.nama)}</b><div class="small muted">${esc((c.rec && c.paid && c.rec.jenjang) || levelOf(g))}${g.metodeBayar ? ' · ' + esc(g.metodeBayar) + ' ' + esc(g.noRekening || '') : ''}${c.lines.some(l => !l.fee) ? ' · <span style="color:var(--red)">ada fee Rp0</span>' : ''}</div></td>
     <td class="c num"><b>${c.sesi}</b></td><td class="r num">${rp(c.pokok)}</td><td class="r num">${c.transport ? rp(c.transport) : '-'}</td><td class="r num">${c.tamb + c.bonus ? rp(c.tamb + c.bonus) + `<div class="small muted">${c.tambahan.map(t => esc(t.nama)).join(', ')}</div>` : '-'}</td><td class="r num">${c.pot ? '−' + rp(c.pot) : '-'}</td><td class="r num"><b>${rp(c.total)}</b></td>
