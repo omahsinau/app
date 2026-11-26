@@ -696,6 +696,8 @@ function kuitansiHtml(s, pay, st) {
    • Paket "Per bulan" (klasikal): tarif tetap per bulan
    • Paket "Per jam" (privat, home visit): jam hadir × tarif (1,5 jam = 1,5 × tarif)
    • Home visit / privat rumah: + transport SEKALI per bulan (bila ada pertemuan di bulan itu)
+   • Periode: klasikal (per bulan) = tgl 1–akhir bulan. Privat / privat bimbel / home visit (per jam / per pertemuan)
+     = tgl 26 bulan lalu – 25 bulan ini (sama dengan periode honor guru, Pengaturan → periodeGajiMulai)
    • Bayar boleh dicicil (tiap bayar = 1 kuitansi); kelebihan jadi DEPOSIT bulan berikutnya
    ========================================================= */
 const isPerJam = pk => !!pk && /jam/i.test(pk.satuan || '');
@@ -726,7 +728,7 @@ function ledgerSiswa(s, o) {
   const t = tarifSiswa(s, o.pk, o.tp), waktu = (o.pk && o.pk.waktuBayar) || 'Awal', upto = o.upto || thisPeriod();
   const abs = o.abs || [], pays = (o.spp || []).filter(x => x.tanggalBayar && (!x.jenis || x.jenis === 'Les'));
   let start = (s.tglMulai || '').slice(0, 7);
-  const a0 = abs.reduce((m, a) => (!m || a.tanggal < m ? a.tanggal : m), '').slice(0, 7);
+  const aMin = abs.reduce((m, a) => (!m || a.tanggal < m ? a.tanggal : m), ''), a0 = aMin ? (t.perJam ? gajiPeriodOf(aMin) : aMin.slice(0, 7)) : '';
   const p0 = pays.reduce((m, x) => (!m || x.periode < m ? x.periode : m), '');
   [a0, p0].forEach(v => { if (v && (!start || v < start)) start = v; });
   if (!start || start > upto) start = upto;
@@ -734,7 +736,7 @@ function ledgerSiswa(s, o) {
   const periods = {}, list = []; let carry = 0;
   for (let p = start; p <= upto; p = addMonths(p, 1)) {
     const rows = pays.filter(x => x.periode === p), paid = sum(rows, x => x.nominal);
-    const ab = abs.filter(a => String(a.tanggal).startsWith(p));
+    const ab = t.perJam ? abs.filter(a => inGaji(a.tanggal, p)) : abs.filter(a => String(a.tanggal).startsWith(p));
     const tag = hitungTagihan(t, ab);
     const aktif = s.status === 'Aktif' || ab.length > 0;
     const billed = periodBillable(waktu, p, o.st) && (s.tglMulai || '0000').slice(0, 7) <= p && (t.perJam ? ab.length > 0 : aktif) && tag.nominal > 0;
@@ -750,7 +752,9 @@ function ledgerSiswa(s, o) {
 }
 const STATUS_BAYAR = { lunas: ['b-green', '✓ Lunas'], kurang: ['b-orange', '◐ Kurang'], belum: ['b-red', '● Belum bayar'], deposit: ['b-blue', 'Deposit'], '-': ['b-gray', '-'] };
 const bayarBadge = e => { const [c, l] = STATUS_BAYAR[e.status] || STATUS_BAYAR['-']; return `<span class="badge ${c}">${l}</span>${e.status === 'kurang' ? `<div class="small" style="color:var(--red-d)">sisa ${rp(e.sisa)}</div>` : ''}`; };
-const tagihanRincian = e => !e.tag ? '' : `${e.tag.sesi} pertemuan${e.t.perJam && e.t.mode !== 'ptm' ? ` · ${fmtJam(e.tag.jam)} jam` : ''}`;
+const tagihanRincian = e => !e.tag ? '' : `${e.tag.sesi} pertemuan${e.t.perJam && e.t.mode !== 'ptm' ? ` · ${fmtJam(e.tag.jam)} jam` : ''}${e.t.perJam && gajiStart() > 1 ? ` · ${gajiRangeLbl(e.p)}` : ''}`;
+/* label bulan tagihan: privat/home visit memakai periode 26–25 */
+const fmtTagih = (t, p) => t && t.perJam && gajiStart() > 1 ? `${fmtPeriod(p)} (${gajiRangeLbl(p)})` : fmtPeriod(p);
 
 /* ---- cara bayar: QRIS + rekening (Pengaturan → Cara bayar) ---- */
 const waAdminOf = st => st.waAdmin || st.noWa || '';
@@ -812,7 +816,7 @@ function tagihanHtml(s, periode, e, st) {
   const line = (a, b, c) => `<tr><td>${a}</td><td class="muted small">${b}</td><td class="r num">${c}</td></tr>`;
   return `<div class="inv">
     <div class="inv-h"><img src="${LOGO}" alt=""><div style="flex:1"><h2>${esc(st.namaLembaga)}</h2><div class="small muted">${esc(st.alamat || '')}</div><div class="small muted">WA ${esc(st.noWa || '')}${st.kontak ? ' (' + esc(st.kontak) + ')' : ''}</div></div>
-    <div style="text-align:right"><div style="font-family:var(--font-h);font-size:19px;font-weight:800">TAGIHAN</div><div class="small">${fmtPeriod(periode)}</div></div></div>
+    <div style="text-align:right"><div style="font-family:var(--font-h);font-size:19px;font-weight:800">TAGIHAN</div><div class="small">${fmtTagih(e.t, periode)}</div></div></div>
     <div class="stamp unpaid">BELUM LUNAS</div>
     <table>
       <tr><td style="width:150px" class="muted">Kepada</td><td><b>${esc(s.ortu || 'Orang tua/wali')}</b></td></tr>
@@ -821,13 +825,13 @@ function tagihanHtml(s, periode, e, st) {
       <tr><td class="muted">Jatuh tempo</td><td><b style="color:var(--red)">${fmtDateLong(due)}</b></td></tr>
     </table>
     <table class="lines"><tbody>
-      ${line(`Les ${e.t.perJam ? 'privat' : 'bulanan'} — ${fmtPeriod(periode)}`, e.t.mode === 'ptm' ? `${e.tag.sesi} pertemuan × ${rp(e.t.tarif)}` : e.t.perJam ? `${e.tag.sesi} pertemuan · ${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)}` : 'per bulan', rp(e.tag.les))}
+      ${line(`Les ${e.t.perJam ? 'privat' : 'bulanan'} — ${fmtTagih(e.t, periode)}`, e.t.mode === 'ptm' ? `${e.tag.sesi} pertemuan × ${rp(e.t.tarif)}` : e.t.perJam ? `${e.tag.sesi} pertemuan · ${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)}` : 'per bulan', rp(e.tag.les))}
       ${e.tag.transport ? line('Transport', 'per bulan', rp(e.tag.transport)) : ''}
       ${e.carryIn ? line('Deposit / kelebihan bayar sebelumnya', '', '−' + rp(Math.min(e.carryIn, e.tag.nominal))) : ''}
       ${e.paid ? line('Sudah dibayar', e.rows.map(r => esc(r.noKuitansi)).join(', '), '−' + rp(e.paid)) : ''}
     </tbody></table>
     <div style="border-radius:14px;background:var(--yellow-50);border:2px solid var(--ink);padding:14px;margin:14px 0;display:flex;align-items:center;gap:10px">
-      <div style="flex:1"><b>${e.paid ? 'Sisa tagihan' : 'Total tagihan'}</b><div class="small muted">${fmtPeriod(periode)}</div></div>
+      <div style="flex:1"><b>${e.paid ? 'Sisa tagihan' : 'Total tagihan'}</b><div class="small muted">${fmtTagih(e.t, periode)}</div></div>
       <div class="tot num">${rp(e.sisa != null ? e.sisa : e.tag.nominal)}</div>
     </div>
     ${caraBayarHtml(st, true)}
