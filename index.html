@@ -1360,7 +1360,11 @@ const paketNama = s => (paketById(s.paketId) || {}).nama || '';
 const tarifOf = s => tarifSiswa(s, paketById(s.paketId), transportPaket());
 function sppNominal(s, p) { return p ? billOf(s, p).sisa : tarifOf(s).tarif; }
 const siswaTagih = () => D('Siswa').filter(s => s.status !== 'Baru').sort((a, b) => a.nama.localeCompare(b.nama));
-function unpaidFor(p) { return siswaTagih().filter(s => isArrear(billOf(s, p))); }
+function unpaidFor(p, pk) { return siswaTagih().filter(s => pkMatch(s, pk) && isArrear(billOf(s, p))); }
+/* saring per paket: '' semua · 'k:<kategori>' satu kategori · '-' paket belum diisi · id paket */
+const KAT_LBL = { 'Privat': 'Privat Bimbel', 'Privat Home': 'Privat Rumah' };
+const katLbl = k => KAT_LBL[k] || k || 'Lainnya';
+function pkMatch(s, pk) { if (!pk) return true; const p = paketById(s.paketId); return pk === '-' ? !p : pk.startsWith('k:') ? !!p && (p.kategori || '') === pk.slice(2) : s.paketId === pk; }
 function absMonth(sid, p, list = D('Absensi')) {
   const rows = list.filter(a => a.siswaId === sid && String(a.tanggal).startsWith(p));
   return { Hadir: rows.length, total: rows.length, rows };
@@ -2320,8 +2324,14 @@ function pgSPP() {
     (t === 'tagihan' ? sppTagihan() : t === 'lain' ? biayaLain() : t === 'rekap' ? sppRekap() : sppRiwayat());
 }
 function sppTagihan() {
-  const p = S.f.sppP || thisPeriod(), flt = S.f.sppFilter || 'belum', st = S.settings;
-  const all = siswaTagih().map(s => ({ s, e: billOf(s, p) })).filter(r => r.e.billed || r.e.paid);
+  const p = S.f.sppP || thisPeriod(), flt = S.f.sppFilter || 'belum', st = S.settings, pk = S.f.sppPk || '';
+  const all0 = siswaTagih().map(s => ({ s, e: billOf(s, p) })).filter(r => r.e.billed || r.e.paid);
+  const all = all0.filter(r => pkMatch(r.s, pk));
+  const cnt = f => all0.filter(r => pkMatch(r.s, f)).length, katSel = pk.startsWith('k:') ? pk.slice(2) : pk && pk !== '-' ? (paketById(pk) || {}).kategori || '' : '';
+  const kats = [...new Set(paketSorted().filter(x => x.kategori !== 'Transport').map(x => x.kategori || ''))];
+  const pkBar = `<div class="row" style="gap:6px;flex-wrap:wrap;margin:-4px 0 12px"><span class="small muted" style="margin-right:2px">Paket:</span>
+    <div class="chips"><button class="chip ${!pk ? 'on' : ''}" onclick="setF('sppPk','')">Semua (${all0.length})</button>${kats.map(k => `<button class="chip ${katSel === k ? 'on' : ''}" onclick="setF('sppPk','k:${esc(k)}')">${esc(katLbl(k))} (${cnt('k:' + k)})</button>`).join('')}${cnt('-') ? `<button class="chip ${pk === '-' ? 'on' : ''}" onclick="setF('sppPk','-')">Belum diisi (${cnt('-')})</button>` : ''}</div>
+    ${katSel ? `<select class="input" style="max-width:260px" onchange="setF('sppPk',this.value)"><option value="k:${esc(katSel)}">Semua ${esc(katLbl(katSel))}</option>${paketSorted().filter(x => (x.kategori || '') === katSel).map(x => `<option value="${x.id}" ${pk === x.id ? 'selected' : ''}>${esc(x.nama)} (${cnt(x.id)})</option>`).join('')}</select>` : ''}</div>`;
   const unpaid = all.filter(r => isArrear(r.e)), lunas = all.filter(r => r.e.status === 'lunas');
   const akhirNanti = p === thisPeriod() && new Date().getDate() < (+st.tagihAkhirMulai || 25) ? siswaAktif().filter(s => waktuOf(s) === 'Akhir').length : 0;
   const q = S.f.sppQ || '', shown = r => flt === 'belum' ? isArrear(r.e) : flt === 'lunas' ? r.e.status === 'lunas' : true;
@@ -2329,19 +2339,20 @@ function sppTagihan() {
   rows.sort((a, b) => (isArrear(b.e) - isArrear(a.e)) || a.s.nama.localeCompare(b.s.nama));
   const tot = sum(all, r => r.e.tag.nominal), masuk = sum(all, r => r.e.paid), sisa = sum(unpaid, r => r.e.sisa);
   return `<div class="grid g3">
-    <div class="stat bg-blue"><span class="lbl">Tagihan ${fmtPeriod(p)}</span><span class="val num">${isOwner() ? rp(tot) : all.length}</span><span class="sub">${isOwner() ? all.length + ' siswa' : 'siswa ditagih'}</span></div>
+    <div class="stat bg-blue"><span class="lbl">Tagihan ${fmtPeriod(p)}${pk ? ' · ' + esc(pk === '-' ? 'tanpa paket' : pk.startsWith('k:') ? katLbl(pk.slice(2)) : (paketById(pk) || {}).nama || '') : ''}</span><span class="val num">${isOwner() ? rp(tot) : all.length}</span><span class="sub">${isOwner() ? all.length + ' siswa' : 'siswa ditagih'}</span></div>
     <div class="stat bg-green"><span class="lbl">Sudah bayar</span><span class="val num" style="color:var(--green-d)">${isOwner() ? rp(masuk) : lunas.length}</span><span class="sub">${lunas.length} siswa lunas</span></div>
     <div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Belum / kurang</span><span class="val num" style="color:var(--red-d)">${isOwner() ? rp(sisa) : unpaid.length}</span><span class="sub">${unpaid.length} siswa menunggak</span></div>
   </div>
-  <p class="small muted">🗓 Klasikal: per bulan, jatuh tempo tgl <b>${esc(st.jatuhTempo || 15)}</b> · Privat & home visit: jam hadir × tarif (+ transport), tagihan muncul tgl <b>${esc(st.tagihAkhirMulai || 25)}</b>, jatuh tempo tgl <b>${esc(st.jatuhTempoAkhir || 27)}</b>.${akhirNanti ? ` ${akhirNanti} siswa privat/home visit ditagih mulai tgl ${esc(st.tagihAkhirMulai || 25)}.` : ''} Bayar bisa dicicil; kelebihan otomatis jadi deposit bulan berikutnya.</p>
+  <p class="small muted">🗓 Klasikal: per bulan, jatuh tempo tgl <b>${esc(st.jatuhTempo || 15)}</b> · Privat & home visit: sesi hadir tgl 26–25 × tarif (+ transport sekali/bulan), tagihan muncul tgl <b>${esc(st.tagihAkhirMulai || 25)}</b>, jatuh tempo tgl <b>${esc(st.jatuhTempoAkhir || 27)}</b>.${akhirNanti ? ` ${akhirNanti} siswa privat/home visit ditagih mulai tgl ${esc(st.tagihAkhirMulai || 25)}.` : ''} Bayar bisa dicicil; kelebihan otomatis jadi deposit bulan berikutnya.</p>
   <div class="card">
     <div class="card-head">
       <select class="input" style="max-width:190px" onchange="setF('sppP',this.value)">${monthOptions(p)}</select>
       <div class="chips">${[['belum', `Belum / kurang (${unpaid.length})`], ['lunas', `Lunas (${lunas.length})`], ['semua', 'Semua']].map(([k, l]) => `<button class="chip ${flt === k ? 'on' : ''}" onclick="setF('sppFilter','${k}')">${l}</button>`).join('')}</div>
       <input class="input" style="max-width:250px" placeholder="🔍 Cari siswa / ortu / ID…" value="${esc(q)}" oninput="S.f.sppQ=this.value;liveFilter(this,'#tgBody')"><span class="small muted" id="tgBodyN"></span>
       <div class="spacer"></div>
-      ${unpaid.length ? `<button class="btn wa" onclick="massReminder('${p}')">${ic('wa')} Kirim Pengingat (${unpaid.length})</button>` : ''}
+      ${unpaid.length ? `<button class="btn wa" onclick="massReminder('${p}','${esc(pk)}')">${ic('wa')} Kirim Pengingat (${unpaid.length})</button>` : ''}
     </div>
+    ${pkBar}
     <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Orang tua</th><th class="r">Tagihan</th><th class="r">Dibayar</th><th>Jatuh tempo</th><th>Status</th><th></th></tr></thead><tbody id="tgBody">
     ${rows.map(r => ({ ...r, h: !shown(r) })).map(({ s, e, h }) => `<tr class="${isArrear(e) ? 'unpaid' : ''}"${lfAttr([s.nama, s.ortu, s.id, s.waOrtu, paketNama(s)].join(' '), h, q)}>
       <td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(paketNama(s) || 'paket belum diisi')}</div></td>
@@ -2381,9 +2392,9 @@ function waTagihan(sid, p) {
   if (!isArrear(e) && e.rows.length) return waKuitansi(e.rows[e.rows.length - 1].id);
   openWa(s.waOrtu, `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''},\n\nKami informasikan tagihan les *${st.namaLembaga}*:\n\nNama siswa: ${s.nama}\nPaket: ${paketNama(s) || '-'}\nBulan: ${fmtPeriod(p)}${e.t.mode === 'ptm' ? `\nPertemuan: ${e.tag.sesi}× ${rp(e.t.tarif)}` : e.t.perJam ? `\nPertemuan: ${e.tag.sesi}× (${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)})` : ''}${e.tag.transport ? `\nTransport (per bulan): ${rp(e.tag.transport)}` : ''}\nTotal: ${rp(e.tag.nominal)}${e.carryIn ? `\nDeposit: −${rp(Math.min(e.carryIn, e.tag.nominal))}` : ''}${e.paid ? `\nSudah dibayar: −${rp(e.paid)}` : ''}\n*Sisa tagihan: ${rp(e.sisa)}*\nJatuh tempo: ${fmtDateLong(dueDateOf(e.waktu, p, st))}\n\n${caraBayarText(st)}\n\nMohon kirim bukti pembayaran ke WA admin ${waAdminOf(st)}. Terima kasih 🙏`);
 }
-function massReminder(p) {
-  const list = unpaidFor(p);
-  modal(`Pengingat pembayaran — ${fmtPeriod(p)}`, `<p class="small muted" style="margin-bottom:10px">Klik tombol WA satu per satu untuk mengirim tagihan ke orang tua. Baris yang sudah diklik ditandai ✓.</p>
+function massReminder(p, pk) {
+  const list = unpaidFor(p, pk || '');
+  modal(`Pengingat pembayaran — ${fmtPeriod(p)}${pk ? ' · ' + esc(pk === '-' ? 'paket belum diisi' : pk.startsWith('k:') ? katLbl(pk.slice(2)) : (paketById(pk) || {}).nama || '') : ''}`, `<p class="small muted" style="margin-bottom:10px">Klik tombol WA satu per satu untuk mengirim tagihan ke orang tua. Baris yang sudah diklik ditandai ✓.</p>
     ${list.map(s => `<div class="li"><div class="meta"><b>${esc(s.nama)}</b><span class="small muted">${esc(s.ortu || '-')} · ${esc(s.waOrtu || 'WA belum diisi')}${isOwner() ? ' · sisa ' + rp(billOf(s, p).sisa) : ''}</span></div><button class="btn sm wa" onclick="waTagihan('${s.id}','${p}');this.textContent='✓ Terkirim';this.classList.add('ghost');this.classList.remove('wa')">${ic('wa')} Kirim</button></div>`).join('')}`);
 }
 function bayarInfo() {
@@ -2469,9 +2480,9 @@ function csvSpp(y) {
 function sppRiwayat() {
   const q = (S.f.rq || '').toLowerCase();
   const rows = [...D('SPP')].filter(x => x.tanggalBayar).sort((a, b) => (b.tanggalBayar || '').localeCompare(a.tanggalBayar || '') || String(b.noKuitansi).localeCompare(String(a.noKuitansi)));
-  return `<div class="card"><div class="card-head"><input class="input" style="max-width:260px" placeholder="🔍 Cari nama / ortu / no. kuitansi…" value="${esc(S.f.rq || '')}" oninput="S.f.rq=this.value;liveFilter(this,'#rwBody')"><div class="spacer"></div><span class="muted small">${rows.length} transaksi${isOwner() ? ' · ' + rp(sum(rows, x => x.nominal)) : ''}</span><button class="btn ghost" onclick="csvRiwayat()">${ic('download')} CSV</button></div>
+  return `<div class="card"><div class="card-head"><input class="input" style="max-width:260px" placeholder="🔍 Cari nama / ortu / paket / no. kuitansi…" value="${esc(S.f.rq || '')}" oninput="S.f.rq=this.value;liveFilter(this,'#rwBody')"><div class="spacer"></div><span class="muted small">${rows.length} transaksi${isOwner() ? ' · ' + rp(sum(rows, x => x.nominal)) : ''}</span><button class="btn ghost" onclick="csvRiwayat()">${ic('download')} CSV</button></div>
   <div class="table-wrap"><table class="t"><thead><tr><th>Tanggal</th><th>No. Kuitansi</th><th>Terima dari</th><th>Untuk</th><th>Metode</th><th class="r">Jumlah</th><th></th></tr></thead><tbody id="rwBody">
-  ${rows.slice(0, 1500).map(x => `<tr${lfAttr([siswaById(x.siswaId).nama, siswaById(x.siswaId).ortu, x.siswaId, x.noKuitansi, x.untuk, fmtDate(x.tanggalBayar)].join(' '), 0, q)}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td class="small num"><b>${esc(x.noKuitansi)}</b></td><td><b>${esc(siswaById(x.siswaId).nama)}</b></td><td class="small">${isLes(x) ? fmtPeriod(x.periode) : `<span class="badge b-blue">${esc(x.jenis)}</span> ${esc(x.untuk || '')}`}</td><td>${esc(x.metode)}</td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button>${canPay() ? `<button class="icon-btn" title="Edit (salah tulis)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Belum ada pembayaran</div></td></tr>'}
+  ${rows.slice(0, 1500).map(x => `<tr${lfAttr([siswaById(x.siswaId).nama, siswaById(x.siswaId).ortu, x.siswaId, x.noKuitansi, x.untuk, fmtDate(x.tanggalBayar), paketNama(siswaById(x.siswaId))].join(' '), 0, q)}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td class="small num"><b>${esc(x.noKuitansi)}</b></td><td><b>${esc(siswaById(x.siswaId).nama)}</b></td><td class="small">${isLes(x) ? fmtPeriod(x.periode) : `<span class="badge b-blue">${esc(x.jenis)}</span> ${esc(x.untuk || '')}`}</td><td>${esc(x.metode)}</td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button>${canPay() ? `<button class="icon-btn" title="Edit (salah tulis)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Belum ada pembayaran</div></td></tr>'}
   </tbody></table></div></div>`;
 }
 function showDocRow(id) {
