@@ -431,9 +431,14 @@ async function call(action, payload = {}, opts = {}) {
       res = Mock.handle(JSON.parse(JSON.stringify(req)));
     } else if (SUPA) {
       let r;
-      try { r = await fetch(`${CONFIG.SUPABASE_URL}/functions/v1/${CONFIG.SUPABASE_FN}`, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, supaHeaders()), body: JSON.stringify(req) }); }
+      try { r = await fetch(`${CONFIG.SUPABASE_URL}/functions/v1/${CONFIG.SUPABASE_FN}`, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, supaHeaders()), body: JSON.stringify(Object.assign({ gz: 1 }, req)) }); }
       catch (e) { throw new Error('Tidak bisa terhubung ke server. Cek koneksi internet.'); }
-      const t = await r.text();
+      let t;
+      { // respons dikompres gzip; bila browser belum membukanya (header hilang di jalan), buka manual
+        const buf = new Uint8Array(await r.arrayBuffer());
+        if (buf[0] === 0x1f && buf[1] === 0x8b && typeof DecompressionStream !== 'undefined') { try { t = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); } catch (e) { t = ''; } }
+        else t = new TextDecoder().decode(buf);
+      }
       try { res = JSON.parse(t); } catch (e) { res = { ok: false, error: r.status === 404 ? 'Server portal (Edge Function osin-api) belum dipasang.' : 'Server error ' + r.status }; }
       if (res && res.ok === undefined && (res.msg || res.message)) res = { ok: false, error: res.msg || res.message };
     } else {
