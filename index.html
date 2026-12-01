@@ -500,6 +500,41 @@ function downloadFile(name, content, type = 'text/csv;charset=utf-8') {
     document.body.appendChild(a); a.click(); a.remove();
   } catch (e) { toast('Unduhan tidak didukung di tampilan ini', true); }
 }
+/* ---- unduh Excel (.xlsx) rapi: kolom lebar otomatis, angka jadi angka (format 1.000), filter di baris judul ---- */
+let _xlsx = null;
+function loadScript(src) { return new Promise((ok, ko) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok; sc.onerror = () => ko(new Error('Gagal memuat ' + src.split('/').pop() + ' — cek koneksi internet')); document.head.appendChild(sc); }); }
+const loadXlsx = () => window.XLSX ? Promise.resolve() : (_xlsx = _xlsx || loadScript('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js').catch(e => { _xlsx = null; throw e; }));
+async function downloadXlsx(name, rows, sheet = 'Data') {
+  try { await loadXlsx(); } catch (e) { toast(e.message + ' — diunduh sebagai CSV', true); return downloadFile(name.replace(/\.xlsx$/, '.csv'), 'sep=;\n' + rows.map(r => r.map(v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`).join(';')).join('\n')); }
+  const num = v => typeof v === 'number' || (typeof v === 'string' && /^-?(0|[1-9]\d{0,11})(\.\d+)?$/.test(v.trim()));
+  const data = rows.map(r => (r || []).map(v => v == null ? '' : num(v) ? +v : String(v)));
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  const nc = Math.max(1, ...data.map(r => r.length));
+  ws['!cols'] = Array.from({ length: nc }, (_, c) => ({ wch: Math.min(45, Math.max(8, ...data.filter(r => r.filter(v => v !== '').length > 1).map(r => String(r[c] == null ? '' : typeof r[c] === 'number' ? r[c].toLocaleString('id-ID') : r[c]).length + 2))) }));
+  Object.keys(ws).forEach(k => { const c = ws[k]; if (k[0] !== '!' && c && c.t === 'n' && Math.abs(c.v) >= 1000) c.z = '#,##0'; });
+  if (data.length > 1 && data[0].length > 1) ws['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: 0, c: data[0].length - 1 } }) };
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, String(sheet).slice(0, 31));
+  try { XLSX.writeFile(wb, name); } catch (e) { toast('Unduhan tidak didukung di tampilan ini', true); }
+}
+/* ---- unduh dokumen (laporan) sebagai PDF A4 ---- */
+let _jspdf = null;
+const loadJsPdf = () => window.jspdf ? Promise.resolve() : (_jspdf = _jspdf || loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js').catch(e => { _jspdf = null; throw e; }));
+async function htmlToPdf(inner, name) {
+  toast('Menyiapkan PDF…');
+  const box = document.createElement('div'); box.style.cssText = 'position:fixed;left:-10000px;top:0;width:780px;background:#fff;padding:24px'; box.innerHTML = inner; document.body.appendChild(box);
+  try {
+    await Promise.all([loadH2C(), loadJsPdf()]); await new Promise(r => setTimeout(r, 80));
+    const cv = await html2canvas(box, { scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false });
+    const pdf = new jspdf.jsPDF({ unit: 'mm', format: 'a4' }), W = 210, H = 297, m = 10, w = W - 2 * m, pageH = H - 2 * m;
+    const pxPerMm = cv.width / w, sliceH = Math.floor(pageH * pxPerMm);
+    for (let y = 0, i = 0; y < cv.height; y += sliceH, i++) {
+      const h = Math.min(sliceH, cv.height - y), c = document.createElement('canvas'); c.width = cv.width; c.height = h;
+      c.getContext('2d').drawImage(cv, 0, y, cv.width, h, 0, 0, cv.width, h);
+      if (i) pdf.addPage(); pdf.addImage(c.toDataURL('image/jpeg', 0.92), 'JPEG', m, m, w, h / pxPerMm);
+    }
+    pdf.save(name);
+  } catch (e) { toast(e.message || 'PDF gagal dibuat', true); } finally { box.remove(); }
+}
 function toCSV(rows) { return rows.map(r => r.map(v => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`).join(',')).join('\n'); }
 function jamDiff(a, b) { if (!a || !b) return ''; const [h1, m1] = a.split(':').map(Number), [h2, m2] = b.split(':').map(Number); const d = (h2 * 60 + m2 - h1 * 60 - m1) / 60; return d > 0 ? String(Math.round(d * 2) / 2) : ''; }
 
@@ -560,6 +595,7 @@ const printModal = (sel, title) => printHtml($('#modal ' + sel).outerHTML, title
 
 /* ---------------- icons (garis, gaya lucide) ---------------- */
 const ICONS = {
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/>',
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.6.2 4.4 2 5 5.4"/>',
@@ -750,7 +786,7 @@ function ledgerSiswa(s, o) {
   const future = sum(pays.filter(x => x.periode > upto), x => x.nominal);
   return { t, waktu, periods, list, saldo: carry + future };
 }
-const STATUS_BAYAR = { lunas: ['b-green', '✓ Lunas'], kurang: ['b-orange', '◐ Kurang'], belum: ['b-red', '● Belum bayar'], deposit: ['b-blue', 'Deposit'], '-': ['b-gray', '-'] };
+const STATUS_BAYAR = { lunas: ['b-green', '✓ Lunas'], kurang: ['b-orange', '◐ Kurang'], belum: ['b-red', '● Belum bayar'], deposit: ['b-blue', '✓ Dibayar di muka'], '-': ['b-gray', '-'] };
 const bayarBadge = e => { const [c, l] = STATUS_BAYAR[e.status] || STATUS_BAYAR['-']; return `<span class="badge ${c}">${l}</span>${e.status === 'kurang' ? `<div class="small" style="color:var(--red-d)">sisa ${rp(e.sisa)}</div>` : ''}`; };
 const tagihanRincian = e => !e.tag ? '' : `${e.tag.sesi} pertemuan${e.t.perJam && e.t.mode !== 'ptm' ? ` · ${fmtJam(e.tag.jam)} jam` : ''}${e.t.perJam && gajiStart() > 1 ? ` · ${gajiRangeLbl(e.p)}` : ''}`;
 /* label bulan tagihan: privat/home visit memakai periode 26–25 */
@@ -759,13 +795,19 @@ const fmtTagih = (t, p) => t && t.perJam && gajiStart() > 1 ? `${fmtPeriod(p)} (
 /* ---- cara bayar: QRIS + rekening (Pengaturan → Cara bayar) ---- */
 const waAdminOf = st => st.waAdmin || st.noWa || '';
 const rekeningLines = st => String(st.rekening || '').split(/\n/).map(x => x.trim()).filter(Boolean);
+/* catatan biaya admin QRIS (Pengaturan → Cara bayar) */
+const WA_DAFTAR_MURID = '088215495015', WA_DAFTAR_TENTOR = '081227206753';
+const QRIS_NOTE_DEF = 'Pembayaran di atas Rp500.000 lewat QRIS dikenakan biaya admin Rp5.000';
+const qrisNote = st => { const v = String((st && st.catatanQris) || '').trim(); return v === '-' ? '' : v || QRIS_NOTE_DEF; };
+/* kalimat cara bayar untuk caption WA: "transfer ke BRI 123 a.n. X / BCA … atau QRIS (…)" */
+const bayarKalimat = st => { const rek = rekeningLines(st), q = qrisNote(st); return `Pembayaran bisa transfer ke ${rek.length ? rek.join(' / ') : 'rekening bimbel'}, QRIS${q ? ' (' + q.charAt(0).toLowerCase() + q.slice(1) + ')' : ''}, atau tunai ke admin.`; };
 function caraBayarHtml(st, qris = true) {
   const img = st.qris || QRIS_DEFAULT, rek = rekeningLines(st);
   return `<div class="bayar-box">${qris && img ? `<div class="bayar-qr"><img src="${img}" alt="QRIS"><span>Scan QRIS</span></div>` : ''}
-    <div style="flex:1;min-width:180px"><b>Cara bayar</b><div class="small" style="margin-top:4px">${qris && img ? '• QRIS (scan gambar)<br>' : ''}${rek.map(r => '• ' + esc(r)).join('<br>')}${rek.length ? '<br>' : ''}• Tunai ke admin</div>
+    <div style="flex:1;min-width:180px"><b>Cara bayar</b><div class="small" style="margin-top:4px">${qris && img ? '• QRIS (scan gambar)' + (qrisNote(st) ? `<div style="margin:2px 0 3px 10px;color:var(--red-d);font-weight:700">ⓘ ${esc(qrisNote(st))}</div>` : '<br>') : ''}${rek.map(r => '• ' + esc(r)).join('<br>')}${rek.length ? '<br>' : ''}• Tunai ke admin</div>
     <div class="small muted" style="margin-top:6px">Kirim bukti bayar ke WA admin <b>${esc(waAdminOf(st))}</b></div></div></div>`;
 }
-const caraBayarText = st => `Cara bayar:\n• QRIS (minta gambar QRIS ke admin)\n${rekeningLines(st).map(r => '• ' + r).join('\n')}\n• Tunai ke admin`;
+const caraBayarText = st => `Cara bayar:\n• QRIS (minta gambar QRIS ke admin)${qrisNote(st) ? ' — ' + qrisNote(st) : ''}\n${rekeningLines(st).map(r => '• ' + r).join('\n')}\n• Tunai ke admin`;
 
 /* ---- kirim dokumen (kuitansi/tagihan/slip) sebagai GAMBAR ---- */
 let _h2c = null;
@@ -1173,7 +1215,7 @@ const Mock = (() => {
     D.Materi = D.Materi.filter(x => x.id !== id); save(); return { ok: true };
   }
   function delSesi(k) { const D = db(); D.Absensi = D.Absensi.filter(r => !(r.guruId === k.guruId && r.tanggal === k.tanggal && String(r.jam || '') === String(k.jam || ''))); save(); return { ok: true }; }
-  function pub(s, noImg) { const o = {}; ['namaLembaga', 'singkatan', 'tagline', 'alamat', 'kota', 'noWa', 'kontak', 'rekening', 'jatuhTempo', 'jatuhTempoAkhir', 'tagihAkhirMulai', 'tahunAjaran', 'portalUrl', 'namaKepala', 'namaAkademik', 'namaPenerima', 'biayaPendaftaran', 'biayaBuku', 'tipeKelas', 'lokasiList', 'mapelList', 'waAdmin', 'waAkademik', 'tglGajiGuru', 'periodeGajiMulai', 'linkLatihanSoal'].concat(noImg ? [] : ['ttdKepala', 'ttdAkademik', 'ttdPenerima', 'qris']).forEach(k => o[k] = s[k]); o.appUrl = ''; return o; }
+  function pub(s, noImg) { const o = {}; ['namaLembaga', 'singkatan', 'tagline', 'alamat', 'kota', 'noWa', 'kontak', 'rekening', 'jatuhTempo', 'jatuhTempoAkhir', 'tagihAkhirMulai', 'tahunAjaran', 'portalUrl', 'namaKepala', 'namaAkademik', 'namaPenerima', 'biayaPendaftaran', 'biayaBuku', 'tipeKelas', 'lokasiList', 'mapelList', 'waAdmin', 'waAkademik', 'tglGajiGuru', 'periodeGajiMulai', 'linkLatihanSoal', 'catatanQris', 'waDaftarMurid', 'waDaftarTentor'].concat(noImg ? [] : ['ttdKepala', 'ttdAkademik', 'ttdPenerima', 'qris']).forEach(k => o[k] = s[k]); o.appUrl = ''; return o; }
   function tagihan(s) {
     const D = db(); if (+s.sppNominal) return +s.sppNominal;
     const p = D.Paket.find(x => x.id === s.paketId);
@@ -1187,15 +1229,15 @@ const Mock = (() => {
     if (a === 'daftarMurid') {
       const d = req.data || {}; if (!str(d.nama) || !str(d.ortu) || !str(d.waOrtu)) return { ok: false, error: 'Lengkapi nama, nama orang tua & nomor WhatsApp.' };
       const kl = kelasForm(d.kelas);
-      const base = { nama: str(d.nama), ortu: str(d.ortu), paketDiminta: str(d.paket), jenjang: kl[0], kelas: kl[1], sekolah: str(d.sekolah), tempatLes: str(d.tempatLes), jadwalDiminta: str(d.jadwal), alamat: str(d.alamat), mapsUrl: /^https?:\/\//i.test(str(d.mapsUrl, 300)) ? str(d.mapsUrl, 300) : '', waOrtu: str(d.waOrtu), waSiswa: str(d.waSiswa), jk: 'P', status: 'Baru', tglDaftar: todayStr(), homeVisit: /home/i.test(d.paket) ? 'Ya' : 'Tidak' };
+      const base = { nama: str(d.nama), ortu: str(d.ortu), paketDiminta: str(d.paket), jenjang: kl[0], kelas: kl[1], sekolah: str(d.sekolah), tempatLes: str(d.tempatLes), jadwalDiminta: str(d.jadwal), alamat: str(d.alamat), mapsUrl: /^https?:\/\//i.test(str(d.mapsUrl, 300)) ? str(d.mapsUrl, 300) : '', waOrtu: str(d.waOrtu), waSiswa: str(d.waSiswa), jk: d.jk === 'L' ? 'L' : 'P', status: 'Baru', tglDaftar: todayStr(), homeVisit: /home/i.test(d.paket) ? 'Ya' : 'Tidak' };
       const anak = (d.anak || []).filter(x => str(x.nama)).slice(0, 3);
       if (anak.length) base.kelompok = (/home/i.test(d.paket) ? 'HV ' : 'Privat khusus ') + base.ortu.split(' ').slice(0, 3).join(' ');
-      const ids = [upsert('Siswa', base).id].concat(anak.map(x => { const k = x.kelas ? kelasForm(x.kelas) : kl; return upsert('Siswa', Object.assign({}, base, { id: '', nama: str(x.nama), jenjang: k[0], kelas: k[1], sekolah: str(x.sekolah) || base.sekolah, jk: '' })).id; }));
+      const ids = [upsert('Siswa', base).id].concat(anak.map(x => { const k = x.kelas ? kelasForm(x.kelas) : kl; return upsert('Siswa', Object.assign({}, base, { id: '', nama: str(x.nama), jenjang: k[0], kelas: k[1], sekolah: str(x.sekolah) || base.sekolah, jk: x.jk === 'L' || x.jk === 'P' ? x.jk : '' })).id; }));
       save(); return { ok: true, id: ids[0], ids };
     }
     if (a === 'daftarTentor') {
       const d = req.data || {}; if (!str(d.nama) || !str(d.wa)) return { ok: false, error: 'Lengkapi nama & nomor WhatsApp.' };
-      const row = { tanggal: todayStr(), status: 'Baru' }; ['nama', 'wa', 'email', 'pendidikan', 'alamat', 'mapel', 'pengalaman', 'ketersediaan', 'motivasi'].forEach(k => row[k] = str(d[k], 600));
+      const row = { tanggal: todayStr(), status: 'Baru' }; ['nama', 'ttl', 'wa', 'email', 'pendidikan', 'alamat', 'mapel', 'pengalaman', 'ketersediaan', 'motivasi'].forEach(k => row[k] = str(d[k], 600));
       const r = upsert('PendaftarTentor', row); save(); return { ok: true, id: r.id };
     }
     if (a === 'dataTentorInfo' || a === 'dataTentorSubmit') {
@@ -1437,7 +1479,12 @@ const optList = (arr, v) => arr.map(x => { const [val, lab] = Array.isArray(x) ?
 const FEE_JENIS = ['Klasikal', 'Privat', 'Privat Bimbel', 'Home Visit'];
 const JJ_ORDER = ['TK', 'SD', 'SMP', 'SMA'];
 const byUrut = (a, b) => (+a.urut || 0) - (+b.urut || 0);
-const feeRows = (gid = '') => D('FeeTentor').filter(r => (r.guruId || '') === gid).sort(byUrut);
+const feeRows = (gid = '') => D('FeeTentor').filter(r => (r.guruId || '') === gid && r.jenis !== 'Bulanan').sort(byUrut);
+/* fee bulanan tetap per tentor (fee akademik, fee admin, tunjangan …) — otomatis masuk gaji tiap periode.
+   Disimpan di tabel FeeTentor (jenis 'Bulanan'); keterangan di kolom ket (cadangan: kolom jenjang). */
+const tetapRows = (gid) => D('FeeTentor').filter(r => r.jenis === 'Bulanan' && (gid === undefined || r.guruId === gid)).sort((a, b) => guruById(a.guruId).nama.localeCompare(guruById(b.guruId).nama));
+const tetapKet = r => r.ket || r.jenjang || 'Fee bulanan';
+const TETAP_KET = ['Fee akademik', 'Fee admin', 'Fee content creator', 'Tunjangan'];
 const feeById = id => D('FeeTentor').find(r => r.id === id);
 const jjSet = s => new Set(String(s || '').toUpperCase().replace(/\bDAN\b/g, ' ').split(/[\s&\/,+]+/).filter(x => JJ_ORDER.includes(x)));
 const anakRange = a => { const m = String(a || '').match(/(\d+)\s*(?:-\s*(\d+))?/); return m ? [+m[1], +(m[2] || m[1])] : null; };
@@ -1445,7 +1492,7 @@ const feeRowLabel = r => r ? [r.jenis, r.anak ? String(r.anak).replace(/\s*anak$
 const feeLvMap = r => pj(r && r.feeLv, {}) || {};
 function feeBase(r, i) { if (!r) return 0; const v = feeLvMap(r)[i]; return i > 0 && v !== undefined && v !== '' ? (+v || 0) : (+r.fee || 0); }
 function feeOfRow(g, r) { if (!r) return 0; return r.guruId ? (+r.fee || 0) : feeBase(r, levelIdx(g)); }
-const nKhusus = g => D('FeeTentor').filter(r => r.guruId === (g && g.id)).length;
+const nKhusus = g => D('FeeTentor').filter(r => r.guruId === (g && g.id) && r.jenis !== 'Bulanan').length;
 /* jenis fee mengikuti PAKET ANAK (klasikal / privat bimbel / privat rumah / home visit).
    Tipe jadwal hanya dipakai bila paket anak belum diisi. Anak beda paket dalam 1 sesi → dihitung terpisah. */
 const jenisTipe = tipe => { tipe = String(tipe || ''); return /klasikal|rombel/i.test(tipe) ? 'Klasikal' : /home/i.test(tipe) ? 'Home Visit' : /rumah/i.test(tipe) ? 'Privat' : /privat/i.test(tipe) ? 'Privat Bimbel' : ''; };
@@ -1788,8 +1835,8 @@ function shareLink(q, judul) {
     `<button class="btn ghost" onclick="copyText('${esc(link)}')">${ic('link')} Salin link</button><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(judul + ' ' + (S.settings.namaLembaga || '') + ':\n' + link)}" target="_blank">${ic('wa')} Bagikan ke WA</a>`);
 }
 function csvLogin(t) {
-  if (t === 'guru') downloadFile(`Login-Guru-${todayStr()}.csv`, toCSV([['ID Guru', 'PIN', 'Nama', 'Jenjang', 'WhatsApp', 'Status']].concat(D('Guru').map(g => [g.id, g.pin, g.nama, levelOf(g), g.wa, g.status]))));
-  else downloadFile(`Login-Ortu-${todayStr()}.csv`, toCSV([['ID Siswa', 'Kode Akses', 'Nama', 'Orang tua', 'WA ortu', 'Status']].concat(D('Siswa').map(s => [s.id, s.kodeOrtu, s.nama, s.ortu, s.waOrtu, s.status]))));
+  if (t === 'guru') downloadXlsx(`Login-Guru-${todayStr()}.xlsx`, [['ID Guru', 'PIN', 'Nama', 'Jenjang', 'WhatsApp', 'Status']].concat(D('Guru').map(g => [g.id, g.pin, g.nama, levelOf(g), g.wa, g.status])));
+  else downloadXlsx(`Login-Ortu-${todayStr()}.xlsx`, [['ID Siswa', 'Kode Akses', 'Nama', 'Orang tua', 'WA ortu', 'Status']].concat(D('Siswa').map(s => [s.id, s.kodeOrtu, s.nama, s.ortu, s.waOrtu, s.status])));
 }
 /* keluarga = siswa dengan No. WA ortu sama → 1 akun ortu (kakak/adik, atau 1 anak dengan 2 paket) */
 const waKey = w => { let d = String(w || '').replace(/\D/g, ''); if (d.startsWith('62')) d = '0' + d.slice(2); return d.length >= 9 ? d : ''; };
@@ -1914,8 +1961,33 @@ function feeTab() {
     <td class="small">${ks.length ? ks.slice(0, 3).map(r => `${esc(feeRowLabel(r))}: <b>${rp(r.fee)}</b>`).join('<br>') + (ks.length > 3 ? `<br><span class="muted">+${ks.length - 3} lagi</span>` : '') : '<span class="muted">ikut fee standar & jenjang</span>'}</td>
     <td><button type="button" class="btn sm ghost" onclick="formFeeKhusus('${g.id}')">Fee khusus${ks.length ? ' (' + ks.length + ')' : ''}</button></td></tr>`; }).join('') || '<tr><td colspan="4"><div class="empty">Tidak ada guru</div></td></tr>'}
   </tbody></table></div>
-  <div class="row" style="margin-top:14px"><span class="small muted">Jenjang juga bisa diubah per tentor lewat Data Guru → ✏️.</span><div class="spacer"></div><button class="btn">Simpan Jenjang</button></div></form></div>`;
+  <div class="row" style="margin-top:14px"><span class="small muted">Jenjang juga bisa diubah per tentor lewat Data Guru → ✏️.</span><div class="spacer"></div><button class="btn">Simpan Jenjang</button></div></form></div>
+  ${tetapCard()}`;
 }
+function tetapCard() {
+  const rs = tetapRows();
+  return `<div class="card"><div class="card-head"><div><h3>Fee bulanan tetap tentor</h3><p class="small muted">Fee akademik, fee admin, fee content creator, tunjangan … per tentor per bulan. <b>Otomatis masuk gaji guru</b> tiap periode — tidak perlu dicatat di Pengeluaran Keuangan.</p></div><div class="spacer"></div><button class="btn" onclick="formTetap()">${ic('plus')} Tambah</button></div>
+  <div class="table-wrap"><table class="t"><thead><tr><th>Tentor</th><th>Keterangan</th><th class="r">Per bulan</th><th></th></tr></thead><tbody>
+  ${rs.map(r => `<tr><td><b>${esc(guruById(r.guruId).nama)}</b><div class="small muted">${esc(r.guruId || '')}</div></td><td>${esc(tetapKet(r))}</td><td class="r num"><b>${rp(r.fee)}</b></td><td class="nowrap r"><button class="icon-btn" title="Edit" onclick="formTetap('${r.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delTetap('${r.id}')">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Belum ada. Contoh: Tentor A · Fee akademik · Rp300.000 per bulan</div></td></tr>'}
+  </tbody></table></div>${rs.length ? `<p class="small muted" style="margin-top:8px">Total per bulan: <b>${rp(sum(rs, r => r.fee))}</b> · ${new Set(rs.map(r => r.guruId)).size} tentor</p>` : ''}</div>`;
+}
+function formTetap(id) {
+  const r = id ? feeById(id) : { guruId: '', fee: '', ket: 'Fee akademik' };
+  modal(id ? 'Edit fee bulanan' : 'Tambah fee bulanan tetap', `<form id="fTetap" class="form-grid" onsubmit="event.preventDefault();saveTetap('${id || ''}')">
+    <div class="field full"><label>Tentor</label>${pickBox('guruId', guruItems(D('Guru').filter(g => g.status !== 'Nonaktif' || g.id === r.guruId)), r.guruId || '', 'ketik nama tentor…')}</div>
+    <div class="field"><label>Keterangan</label><input class="input" name="ket" list="dlTetap" required value="${esc(id ? tetapKet(r) : r.ket)}"><datalist id="dlTetap">${TETAP_KET.map(k => `<option value="${k}">`).join('')}</datalist></div>
+    <div class="field"><label>Fee per bulan (Rp)</label><input class="input" name="fee" inputmode="numeric" required value="${esc(r.fee || '')}"></div>
+    <p class="full hint">Masuk ke gaji tentor setiap periode honor (bulan yang ada honornya maupun tidak). Gaji yang sudah ditandai dibayar tidak berubah.</p>
+  </form>`, `<button class="btn ghost" onclick="closeModal()">Batal</button><button class="btn" onclick="$('#fTetap').requestSubmit()">Simpan</button>`);
+}
+async function saveTetap(id) {
+  const f = formData($('#fTetap')); f.fee = digits(f.fee);
+  if (!f.guruId) return toast('Pilih tentor dari daftar', true);
+  if (!+f.fee) return toast('Isi fee per bulan', true);
+  const ket = String(f.ket || '').trim() || 'Fee bulanan';
+  try { await saveRow('FeeTentor', { id: id || '', jenis: 'Bulanan', guruId: f.guruId, ket, jenjang: ket, fee: f.fee, anak: '', durasi: '', transport: '', urut: '999', feeLv: '' }); closeModal(); toast('Fee bulanan tersimpan ✓'); renderPage(); } catch (e) { toast(e.message, true); }
+}
+function delTetap(id) { confirmBox('Hapus fee bulanan ini? (gaji yang sudah dibayar tidak berubah)', async () => { await removeRow('FeeTentor', id); renderPage(); }); }
 async function saveFee() {
   const changed = [];
   $$('#fFee tr[data-gid]').forEach(tr => { const g = guruById(tr.dataset.gid), lv = $('[data-lv]', tr).value; if (lv !== levelOf(g) || g.jenjang !== lv) changed.push({ id: g.id, jenjang: lv }); });
@@ -2067,7 +2139,7 @@ function sesiList() {
     ${today ? '' : `<select class="input" style="max-width:190px" onchange="setF('ssP',this.value)">${monthOptions(p)}</select>`}
     <input class="input" style="max-width:200px" placeholder="Cari guru / siswa…" value="${esc(S.f.ssQ || '')}" onchange="setF('ssQ',this.value)">
     ${pickFilter('ssG', guruItems(D('Guru').filter(g => g.status !== 'Nonaktif' || g.id === gid)), gid, 'cari guru…', 'Semua guru')}
-    <div class="spacer"></div><button class="btn ghost" onclick="csvSesi('${p}')">${ic('download')} CSV</button><button class="btn" onclick="formSesi()">${ic('plus')} Tambah Sesi</button></div>
+    <div class="spacer"></div><button class="btn ghost" onclick="csvSesi('${p}')">${ic('download')} Excel</button><button class="btn" onclick="formSesi()">${ic('plus')} Tambah Sesi</button></div>
   <p class="small muted" style="margin-bottom:8px">Sesi diisi guru lewat Portal Guru: tanggal, jam, dan centang siswa yang hadir. Siswa yang hadir menjadi dasar honor guru & kehadiran di raport.</p>
   <div class="table-wrap"><table class="t"><thead><tr><th>Tanggal</th><th>Jam</th><th>Guru</th><th>Siswa hadir</th><th class="c">Jumlah</th><th></th></tr></thead><tbody>
   ${list.map((x, i) => `<tr><td class="nowrap"><b>${dayName(x.tanggal)}</b>, ${fmtDate(x.tanggal)}</td><td class="num">${esc(x.jam || '-')}</td><td>${esc(guruById(x.guruId).nama)}</td>
@@ -2128,7 +2200,7 @@ function rekapGuruKelas() {
   const p = S.f.rgP || gajiNow();
   const ab = D('Absensi').filter(a => inGaji(a.tanggal, p));
   const gs = D('Guru').filter(g => ab.some(a => a.guruId === g.id)).sort((a, b) => a.nama.localeCompare(b.nama));
-  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('rgP',this.value)">${gajiOptions(p)}</select><input class="input" style="max-width:230px" placeholder="🔍 Cari nama guru / kelas / siswa…" value="${esc(S.f.rgQ || '')}" oninput="S.f.rgQ=this.value;cardFilter(this,'#rgList')"><span class="small muted" id="rgListN"></span><span class="small muted">Ringkasan tiap guru: kelas apa saja yang dihadiri & berapa sesi.</span><div class="spacer"></div><button class="btn ghost" onclick="csvRekapGuru('${p}')">${ic('download')} CSV</button></div></div>
+  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('rgP',this.value)">${gajiOptions(p)}</select><input class="input" style="max-width:230px" placeholder="🔍 Cari nama guru / kelas / siswa…" value="${esc(S.f.rgQ || '')}" oninput="S.f.rgQ=this.value;cardFilter(this,'#rgList')"><span class="small muted" id="rgListN"></span><span class="small muted">Ringkasan tiap guru: kelas apa saja yang dihadiri & berapa sesi.</span><div class="spacer"></div><button class="btn ghost" onclick="csvRekapGuru('${p}')">${ic('download')} Excel</button></div></div>
   <div id="rgList">${gs.map(g => { const ses = groupSesiJAdm(ab.filter(a => a.guruId === g.id)); const by = {}; ses.forEach(x => { const l = jadwalLabel(x); (by[l.key] = by[l.key] || { label: l.label, n: 0, hadir: 0, tgl: [] }); by[l.key].n++; by[l.key].hadir += x.siswa.length; by[l.key].tgl.push(x.tanggal); });
     const qt = pickNorm([g.nama, g.id, ...Object.values(by).map(r => r.label), ...[...new Set(ses.flatMap(x => x.siswa))].map(id => siswaById(id).nama)].join(' ')), q = S.f.rgQ || '';
     return `<div class="card" data-q="${esc(qt)}"${q && !lfMatch(q, qt) ? ' style="display:none"' : ''}><div class="card-head"><h3>${esc(g.nama)}</h3>${levelBadge(g)}<div class="spacer"></div><span class="badge b-ink">${ses.length} sesi</span></div>
@@ -2139,17 +2211,17 @@ function groupSesiJAdm(rows) { const g = groupSesi(rows); g.forEach(x => { const
 function csvRekapGuru(p) {
   const rows = [['Guru', 'Kelas', 'Sesi', 'Kehadiran siswa']];
   D('Guru').forEach(g => { const ses = groupSesiJAdm(D('Absensi').filter(a => a.guruId === g.id && inGaji(a.tanggal, p))); const by = {}; ses.forEach(x => { const l = jadwalLabel(x); (by[l.label] = by[l.label] || [0, 0]); by[l.label][0]++; by[l.label][1] += x.siswa.length; }); Object.keys(by).forEach(k => rows.push([g.nama, k, by[k][0], by[k][1]])); });
-  downloadFile(`Rekap-Kehadiran-Guru-${p}.csv`, toCSV(rows));
+  downloadXlsx(`Rekap-Kehadiran-Guru-${p}.xlsx`, rows);
 }
 function csvSesi(p) {
   const rows = [['Tanggal', 'Jam', 'Guru', 'ID Siswa', 'Nama Siswa', 'Paket']];
   D('Absensi').filter(a => String(a.tanggal).startsWith(p)).sort((a, b) => (a.tanggal + a.jam).localeCompare(b.tanggal + b.jam)).forEach(a => { const s = siswaById(a.siswaId); rows.push([a.tanggal, a.jam, guruById(a.guruId).nama, s.id, s.nama, paketNama(s)]); });
-  downloadFile(`Sesi-${p}.csv`, toCSV(rows));
+  downloadXlsx(`Sesi-${p}.xlsx`, rows);
 }
 function absRekap() {
   const p = S.f.absP || thisPeriod();
   const rows = D('Siswa').filter(s => s.status === 'Aktif' || D('Absensi').some(a => a.siswaId === s.id && a.tanggal.startsWith(p))).sort((a, b) => a.nama.localeCompare(b.nama)).map(s => ({ s, c: absMonth(s.id, p) }));
-  return `<div class="card"><div class="card-head"><select class="input" style="max-width:200px" onchange="setF('absP',this.value)">${monthOptions(p)}</select><input class="input" style="max-width:240px" placeholder="🔍 Cari siswa / paket / guru…" value="${esc(S.f.arQ || '')}" oninput="S.f.arQ=this.value;liveFilter(this,'#arBody')"><span class="small muted" id="arBodyN"></span><div class="spacer"></div><button class="btn ghost" onclick="csvAbs('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
+  return `<div class="card"><div class="card-head"><select class="input" style="max-width:200px" onchange="setF('absP',this.value)">${monthOptions(p)}</select><input class="input" style="max-width:240px" placeholder="🔍 Cari siswa / paket / guru…" value="${esc(S.f.arQ || '')}" oninput="S.f.arQ=this.value;liveFilter(this,'#arBody')"><span class="small muted" id="arBodyN"></span><div class="spacer"></div><button class="btn ghost" onclick="csvAbs('${p}')">${ic('download')} Unduh Excel</button></div>
   <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Sesi hadir</th><th>Guru</th></tr></thead><tbody id="arBody">
   ${rows.map(({ s, c }) => `<tr style="cursor:pointer" onclick="absDetail('${s.id}','${p}')"${lfAttr([s.nama, s.id, s.panggilan, paketNama(s), ...c.rows.map(r => guruById(r.guruId).nama)].join(' '), 0, S.f.arQ || '')}><td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(kelasLabel(s))}</div></td><td class="small">${esc(paketNama(s) || '-')}</td><td class="c num ${c.total ? 'cell-ok' : 'cell-no'}">${c.total}</td><td class="small">${[...new Set(c.rows.map(r => guruById(r.guruId).nama))].map(esc).join(', ') || '-'}</td></tr>`).join('') || '<tr><td colspan="4"><div class="empty">Belum ada data</div></td></tr>'}
   </tbody></table></div></div>`;
@@ -2161,7 +2233,7 @@ function absDetail(sid, p) {
 function csvAbs(p) {
   const rows = [['ID', 'Nama', 'Paket', 'Sesi hadir', 'Guru']];
   siswaAktif().forEach(s => { const c = absMonth(s.id, p); rows.push([s.id, s.nama, paketNama(s), c.total, [...new Set(c.rows.map(r => guruById(r.guruId).nama))].join(', ')]); });
-  downloadFile(`Rekap-Kehadiran-${p}.csv`, toCSV(rows));
+  downloadXlsx(`Rekap-Kehadiran-${p}.xlsx`, rows);
 }
 
 /* ================= PERKEMBANGAN HARIAN ================= */
@@ -2361,7 +2433,7 @@ function sppTagihan() {
       <td class="r num">${e.paid ? rp(e.paid) : '<span class="muted">—</span>'}${e.rows.length > 1 ? `<div class="small muted">${e.rows.length}× bayar</div>` : ''}</td>
       <td class="small nowrap">${fmtDate(dueDateOf(e.waktu, p, st))}<div class="muted">${e.waktu === 'Akhir' ? 'akhir bulan' : 'awal bulan'}</div></td>
       <td>${bayarBadge(e)}${e.status === 'lunas' && e.carryOut ? `<div class="small" style="color:var(--blue)">deposit ${rp(e.carryOut)}</div>` : ''}</td>
-      <td class="nowrap r">${e.status !== 'lunas' ? `<button class="btn sm" onclick="formBayar('${s.id}','${p}')">Catat Bayar</button> ` : ''}<button class="btn sm ghost" onclick="showDoc('${s.id}','${p}')">${ic('file')} ${e.rows.length ? 'Kuitansi' : 'Tagihan'}</button><button class="icon-btn" title="Kirim WA" onclick="showDoc('${s.id}','${p}')">${ic('wa')}</button></td>
+      <td class="nowrap r">${e.status !== 'lunas' ? `<button class="btn sm" onclick="formBayar('${s.id}','${p}')">Catat Bayar</button> ` : ''}<button class="btn sm ghost" onclick="showDoc('${s.id}','${p}')">${ic('file')} ${e.rows.length ? 'Kuitansi' : 'Tagihan'}</button><button class="icon-btn" title="Riwayat tagihan & pembayaran (cek kenapa belum lunas)" onclick="riwayatTagihan('${s.id}')">${ic('list')}</button><button class="icon-btn" title="Kirim WA" onclick="showDoc('${s.id}','${p}')">${ic('wa')}</button></td>
     </tr>`).join('')}${!rows.some(shown) && !q ? `<tr><td colspan="7"><div class="empty">${flt === 'belum' ? '🎉 Semua tagihan sudah dibayar' : 'Tidak ada data'}</div></td></tr>` : ''}
     </tbody></table></div>
   </div>`;
@@ -2372,14 +2444,14 @@ function showDoc(sid, p, which) {
   const x = which ? e.rows.find(r => r.id === which) : e.rows[e.rows.length - 1];
   const other = e.rows.length > 1 ? `<div class="row small" style="margin-bottom:8px;gap:6px">Kuitansi bulan ini: ${e.rows.map(r => `<button class="chip ${r === x ? 'on' : ''}" onclick="showDoc('${sid}','${p}','${r.id}')">${esc(r.noKuitansi)} · ${rp(r.nominal)}</button>`).join('')}${isArrear(e) ? `<button class="chip" onclick="showTagihan('${sid}','${p}')">Tagihan sisa</button>` : ''}</div>` : '';
   if (x && (which || !isArrear(e))) {
-    modal('Kuitansi Pembayaran', other + kuitansiHtml(s, x, st), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${esc(s.nama)} ${fmtPeriod(p)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waKuitansi('${x.id}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, kwCaption(s, x))}${canPay() ? `<button class="icon-btn" title="Edit pembayaran (salah tulis)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus pembayaran ini" onclick="delBayar('${x.id}')">${ic('trash')}</button>` : ''}`, true);
+    modal('Kuitansi Pembayaran', other + kuitansiHtml(s, kwGabung(x), st), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${esc(s.nama)} ${fmtPeriod(p)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waKuitansi('${x.id}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, kwCaption(s, kwGabung(x)))}${canPay() ? `<button class="icon-btn" title="Edit pembayaran (salah tulis)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus pembayaran ini" onclick="delBayar('${x.id}')">${ic('trash')}</button>` : ''}`, true);
     return prepDocImage('.kw', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi);
   }
   showTagihan(sid, p, other);
 }
 function showTagihan(sid, p, other = '') {
   const s = siswaById(sid), e = billOf(s, p), st = S.settings;
-  modal('Tagihan Les', other + tagihanHtml(Object.assign({ paket: paketNama(s), waktuBayar: e.waktu }, s), p, e, st), `<button class="btn ghost" onclick="printModal('.inv','Tagihan ${esc(s.nama)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waTagihan('${sid}','${p}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''}, berikut tagihan les ${s.nama} bulan ${fmtPeriod(p)} sebesar ${rp(e.sisa)}. Mohon kirim bukti bayar ke admin ${waAdminOf(st)}. Terima kasih 🙏`)}${canPay() ? `<button class="btn" onclick="formBayar('${sid}','${p}')">Catat Bayar</button>` : ''}`, true);
+  modal('Tagihan Les', other + tagihanHtml(Object.assign({ paket: paketNama(s), waktuBayar: e.waktu }, s), p, e, st), `<button class="btn ghost" onclick="printModal('.inv','Tagihan ${esc(s.nama)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waTagihan('${sid}','${p}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''}, berikut tagihan les ${s.nama} bulan ${fmtPeriod(p)} sebesar ${rp(e.sisa)}. ${bayarKalimat(st)} Mohon kirim bukti bayar ke admin ${waAdminOf(st)}. Terima kasih 🙏`)}${canPay() ? `<button class="btn" onclick="formBayar('${sid}','${p}')">Catat Bayar</button>` : ''}`, true);
   prepDocImage('.inv', 'Tagihan ' + s.nama + ' ' + p);
 }
 const kwCaption = (s, x) => `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''}, terima kasih 🙏 Berikut kuitansi pembayaran ${s.nama} (${x.noKuitansi}) sebesar ${rp(x.nominal)}.`;
@@ -2397,17 +2469,28 @@ function massReminder(p, pk) {
   modal(`Pengingat pembayaran — ${fmtPeriod(p)}${pk ? ' · ' + esc(pk === '-' ? 'paket belum diisi' : pk.startsWith('k:') ? katLbl(pk.slice(2)) : (paketById(pk) || {}).nama || '') : ''}`, `<p class="small muted" style="margin-bottom:10px">Klik tombol WA satu per satu untuk mengirim tagihan ke orang tua. Baris yang sudah diklik ditandai ✓.</p>
     ${list.map(s => `<div class="li"><div class="meta"><b>${esc(s.nama)}</b><span class="small muted">${esc(s.ortu || '-')} · ${esc(s.waOrtu || 'WA belum diisi')}${isOwner() ? ' · sisa ' + rp(billOf(s, p).sisa) : ''}</span></div><button class="btn sm wa" onclick="waTagihan('${s.id}','${p}');this.textContent='✓ Terkirim';this.classList.add('ghost');this.classList.remove('wa')">${ic('wa')} Kirim</button></div>`).join('')}`);
 }
+/* perkiraan yang harus dibayar untuk bulan q (bulan yang belum ditagih: tarif bulanan + transport) */
+function estBulan(s, q) { const e = billOf(s, q); return e.billed ? e.sisa : Math.max(0, hitungTagihan(e.t, []).nominal - e.paid - (e.carryIn || 0)); }
+const bulanBayar = (p, n) => Array.from({ length: Math.max(1, n) }, (_, i) => addMonths(p, i));
 function bayarInfo() {
   const f = $('#fBayar'); if (!f) return;
   const s = siswaById(f.siswaId.value); const el = $('#bayarInfo');
   if (!s || !s.nama || s.nama === '(terhapus)') { el.innerHTML = ''; return; }
+  const nb = +(f.bulanN && f.bulanN.value) || 1;
+  if (nb > 1) {
+    const t = billOf(s, f.periode.value).t;
+    if (t.perJam) { el.innerHTML = `<div class="info-box small" style="border-color:var(--red)">Paket ini dihitung dari sesi yang dihadiri (privat/home visit), jadi tidak bisa dibayar beberapa bulan di muka. Pilih <b>1 bulan</b> — kelebihan bayar otomatis jadi deposit.</div>`; return { sisa: 0, multi: [] }; }
+    const ms = bulanBayar(f.periode.value, nb).map(q => ({ q, n: estBulan(s, q) }));
+    el.innerHTML = `<div class="info-box small">Bayar <b>${nb} bulan</b> sekaligus: ${ms.map(m => `${BULAN[+m.q.slice(5) - 1]} ${rp(m.n)}`).join(' + ')} = <b>${rp(sum(ms, m => m.n))}</b><br>Uang dicatat ke masing-masing bulan → tagihan tiap bulan ikut lunas & laporan Keuangan per bulan tagihan terpisah. Satu no. kuitansi.</div>`;
+    return { sisa: sum(ms, m => m.n), multi: ms };
+  }
   const e = billOf(s, f.periode.value), lg = ledgerOf(s);
   el.innerHTML = `<div class="info-box small">Tagihan ${fmtPeriod(f.periode.value)}: <b>${rp(e.tag.nominal)}</b>${e.tag.sesi ? ` (${tagihanRincian(e)})` : ''}${e.carryIn ? ` · deposit −${rp(e.carryIn)}` : ''}${e.paid ? ` · sudah dibayar ${rp(e.paid)}` : ''} → <b>sisa ${rp(e.sisa)}</b>${lg.saldo ? `<br>Saldo deposit siswa: ${rp(lg.saldo)}` : ''}</div>`;
   return e;
 }
 /* nominal hanya diisi otomatis saat siswa/bulan diganti dan belum diketik manual */
 function bayarChange(ev) {
-  const f = $('#fBayar'), n = ev.target.name; if (!f || !['siswaId', 'periode'].includes(n)) return;
+  const f = $('#fBayar'), n = ev.target.name; if (!f || !['siswaId', 'periode', 'bulanN'].includes(n)) return;
   const e = bayarInfo(), inp = f.nominal; if (!e) return;
   if (!inp.value || inp.value === inp.dataset.auto) { inp.value = e.sisa || ''; inp.dataset.auto = inp.value; }
 }
@@ -2417,6 +2500,7 @@ function formBayar(sid, p) {
   modal('Catat Pembayaran', `<form id="fBayar" class="form-grid" onsubmit="event.preventDefault();saveBayar()" onchange="bayarChange(event)">
     <div class="field full"><label>Siswa (terima dari)</label>${s ? `<input type="hidden" name="siswaId" value="${s.id}"><div class="input ro"><b>${esc(s.nama)}</b> · ${esc(s.id)} · ${esc(paketNama(s))}</div>` : pickBox('siswaId', siswaItems(D('Siswa').filter(x => x.status !== 'Berhenti' && x.status !== 'Baru')), '', 'ketik nama siswa / ID…')}</div>
     <div class="field"><label>Bulan les</label><select class="input" name="periode">${monthOptions(p, 12, 3)}</select></div>
+    <div class="field"><label>Bayar untuk</label><select class="input" name="bulanN">${optList([['1', '1 bulan'], ['2', '2 bulan sekaligus'], ['3', '3 bulan sekaligus'], ['6', '6 bulan sekaligus']], '1')}</select></div>
     <div class="field"><label>Jumlah dibayar (Rp)</label><input class="input" name="nominal" inputmode="numeric" required value="${e ? e.sisa || '' : ''}" data-auto="${e ? e.sisa || '' : ''}"></div>
     <div class="full" id="bayarInfo"></div>
     <div class="field full"><label>Untuk pembayaran (kosong = otomatis)</label><input class="input" name="untuk" placeholder="Les omah sinau bulan …"></div>
@@ -2429,10 +2513,11 @@ function formBayar(sid, p) {
   bayarInfo();
 }
 async function saveBayar() {
-  const f = formData($('#fBayar'));
+  const f = formData($('#fBayar')), nb = +f.bulanN || 1; delete f.bulanN;
   if (!f.siswaId) return toast('Pilih siswa dari daftar (ketik nama lalu klik namanya)', true);
   f.nominal = digits(f.nominal);
   if (!+f.nominal) return toast('Isi jumlah pembayaran', true);
+  if (nb > 1) return saveBayarMulti(f, nb);
   const s = siswaById(f.siswaId), e = billOf(s, f.periode), bln = 'Les omah sinau bulan ' + BULAN[+f.periode.slice(5) - 1];
   if (!f.untuk) f.untuk = +f.nominal < e.sisa ? bln + (e.paid ? ' (cicilan ' + (e.rows.length + 1) + ')' : ' (cicilan 1)') : +f.nominal > e.sisa && e.sisa ? bln + ' + deposit' : e.billed || e.sisa ? bln : 'Deposit les ' + BULAN[+f.periode.slice(5) - 1];
   try {
@@ -2442,7 +2527,47 @@ async function saveBayar() {
     showDoc(f.siswaId, f.periode, row.id);
   } catch (err) { toast(err.message, true); }
 }
-function delBayar(id) { confirmBox('Batalkan/hapus catatan pembayaran ini? Tagihan akan dihitung ulang.', async () => { await removeRow('SPP', id); closeModal(); toast('Pembayaran dihapus'); renderAdmin(); }); }
+/* riwayat tagihan per siswa: untuk melacak kenapa tagihan belum lunas (sesi dobel, bulan les salah, harga, deposit) */
+function riwayatTagihan(sid) {
+  const s = siswaById(sid), lg = ledgerOf(s), t = lg.t, abs = idxBy('Absensi', 'siswaId')[sid] || [], pays = (idxBy('SPP', 'siswaId')[sid] || []).filter(x => x.tanggalBayar && isLes(x));
+  const absOf = p => abs.filter(a => t.perJam ? inGaji(a.tanggal, p) : String(a.tanggal).startsWith(p)).sort((a, b) => String(a.tanggal).localeCompare(b.tanggal));
+  const rows = lg.list.filter(e => e.billed || e.paid || absOf(e.p).length).reverse();
+  const sesiCell = list => { const cnt = {}; list.forEach(a => cnt[a.tanggal] = (cnt[a.tanggal] || 0) + 1); return list.length ? [...new Set(list.map(a => a.tanggal))].map(d => `<span class="badge ${cnt[d] > 1 ? 'b-red' : 'b-gray'}" title="${esc(abs.filter(a => a.tanggal === d).map(a => (guruById(a.guruId).nama || '') + ' ' + (a.jam || '') + (a.durasi ? ' · ' + a.durasi + ' jam' : '')).join(' | '))}">${fmtDate(d).replace(/ \d{4}$/, '')}${cnt[d] > 1 ? ' ×' + cnt[d] : ''}</span>`).join(' ') : '<span class="muted">—</span>'; };
+  const dobel = rows.some(e => { const l = absOf(e.p), u = new Set(l.map(a => a.tanggal)); return u.size < l.length; });
+  modal(`Riwayat tagihan — ${esc(s.nama)}`, `<div class="info-box small">Paket: <b>${esc(paketNama(s) || '-')}</b> · ${esc(tarifLabel(t))}${s.sppNominal ? ' <span class="badge b-orange">harga khusus</span>' : ''}${s.caraBayar ? ' · cara bayar: ' + esc(s.caraBayar) : ''}${t.perJam ? ' · periode tgl 26–25' : ' · per bulan kalender'}${lg.saldo ? ` · <b>deposit tersisa ${rp(lg.saldo)}</b>` : ''}</div>
+    ${dobel ? '<div class="info-box small" style="border-color:var(--red);margin-top:8px">⚠️ Ada <b>sesi tercatat lebih dari sekali di tanggal yang sama</b> (tanda merah ×2) — tagihan ikut dobel. Hapus sesi dobel di menu Sesi & Kehadiran bila memang hanya 1 pertemuan.</div>' : ''}
+    <div class="table-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>Bulan tagihan</th><th>Sesi hadir</th><th class="r">Tagihan</th><th class="r">Deposit masuk</th><th class="r">Dibayar</th><th>Status</th></tr></thead><tbody>
+    ${rows.map(e => `<tr><td class="nowrap"><b>${fmtPeriod(e.p)}</b>${t.perJam ? `<div class="small muted">${esc(gajiRangeLbl(e.p))}</div>` : ''}</td><td class="small" style="max-width:260px">${sesiCell(absOf(e.p))}<div class="muted">${esc(tagihanRincian(e))}</div></td>
+      <td class="r num">${e.billed ? rp(e.tag.nominal) : '<span class="muted">belum ditagih</span>'}${e.tag.transport ? `<div class="small muted">incl. transport ${rp(e.tag.transport)}</div>` : ''}</td><td class="r num">${e.carryIn ? rp(e.carryIn) : '-'}</td>
+      <td class="r num">${e.paid ? rp(e.paid) : '-'}${e.rows.map(r => `<div class="small"><a href="#" onclick="event.preventDefault();showDocRow('${r.id}')">${esc(r.noKuitansi || 'kuitansi')}</a> · ${fmtDate(r.tanggalBayar)}</div>`).join('')}</td><td>${bayarBadge(e)}</td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">Belum ada tagihan</div></td></tr>'}
+    </tbody></table></div>
+    <h4 style="margin:14px 0 6px">Semua pembayaran les</h4>
+    <div class="table-wrap"><table class="t"><thead><tr><th>Tanggal bayar</th><th>No. kuitansi</th><th>Dicatat untuk bulan</th><th class="r">Nominal</th><th></th></tr></thead><tbody>
+    ${pays.sort((a, b) => String(b.tanggalBayar).localeCompare(a.tanggalBayar)).map(x => `<tr><td>${fmtDate(x.tanggalBayar)}</td><td class="small">${esc(x.noKuitansi || '')}</td><td>${fmtPeriod(x.periode)}${lg.periods[x.periode] ? '' : x.periode > thisPeriod() ? ' <span class="badge b-blue">dibayar di muka</span>' : ' <span class="badge b-orange" title="Bulan ini di luar daftar tagihan siswa — mungkin bulan les salah pilih">cek bulan</span>'}</td><td class="r num">${rp(x.nominal)}</td><td class="nowrap r">${canPay() ? `<button class="icon-btn" title="Edit (mis. bulan les salah)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">Belum ada pembayaran</div></td></tr>'}
+    </tbody></table></div>
+    <p class="small muted" style="margin-top:8px">Cara baca: tagihan − deposit masuk − dibayar = sisa. Kelebihan bayar suatu bulan otomatis jadi deposit bulan berikutnya. Arahkan kursor ke tanggal sesi untuk melihat guru & jamnya.</p>`,
+    `<button class="btn ghost" onclick="closeModal()">Tutup</button>${canPay() ? `<button class="btn" onclick="formBayar('${sid}')">Catat Bayar</button>` : ''}`, true);
+}
+/* bayar beberapa bulan sekaligus: 1 baris per bulan (agar tagihan & laporan tiap bulan benar), 1 no. kuitansi bersama */
+async function saveBayarMulti(f, nb) {
+  const s = siswaById(f.siswaId), t = billOf(s, f.periode).t;
+  if (t.perJam) return toast('Privat / home visit tidak bisa dibayar beberapa bulan di muka — pilih 1 bulan', true);
+  const ms = bulanBayar(f.periode, nb).map(q => ({ q, n: estBulan(s, q) }));
+  let sisa = +f.nominal; const alloc = ms.map((m, i) => { const a = i === ms.length - 1 ? sisa : Math.min(sisa, m.n); sisa -= a; return { q: m.q, a }; }).filter(x => x.a > 0);
+  if (!alloc.length) return toast('Isi jumlah pembayaran', true);
+  const y = (q) => BULAN[+q.slice(5) - 1], th = alloc[alloc.length - 1].q.slice(0, 4);
+  const untuk = f.untuk || `Les omah sinau bulan ${alloc.length > 2 ? y(alloc[0].q) + ' – ' + y(alloc[alloc.length - 1].q) : alloc.map(x => y(x.q)).join(' & ')} ${th}`;
+  try {
+    const first = await saveRow('SPP', Object.assign({}, f, { periode: alloc[0].q, nominal: String(alloc[0].a), untuk }));
+    if (alloc.length > 1) await saveRows('SPP', alloc.slice(1).map(x => Object.assign({}, f, { periode: x.q, nominal: String(x.a), untuk, noKuitansi: first.noKuitansi })));
+    renderAdmin(); toast(`Tersimpan ✓ ${alloc.length} bulan · ${rp(+f.nominal)}`); showDocRow(first.id);
+  } catch (err) { toast(err.message, true); }
+}
+/* baris SPP dengan no. kuitansi sama (bayar beberapa bulan) ditampilkan sebagai 1 kuitansi */
+const sppAll = () => (S.db && S.db.SPP) || (S.me && S.me.SPP) || [];
+const kwGroup = x => !x || !x.noKuitansi ? [x] : sppAll().filter(r => r.noKuitansi === x.noKuitansi && r.siswaId === x.siswaId && r.tanggalBayar === x.tanggalBayar);
+const kwGabung = x => { const g = kwGroup(x); return g.length > 1 ? Object.assign({}, x, { nominal: String(sum(g, r => r.nominal)) }) : x; };
+function delBayar(id) { const x = D('SPP').find(r => r.id === id), g = x ? kwGroup(x) : []; confirmBox(`Batalkan/hapus catatan pembayaran ini?${g.length > 1 ? ` Kuitansi ini mencakup <b>${g.length} bulan</b> — semuanya ikut dihapus.` : ''} Tagihan akan dihitung ulang.`, async () => { for (const r of (g.length ? g : [{ id }])) await removeRow('SPP', r.id); closeModal(); toast('Pembayaran dihapus'); renderAdmin(); }); }
 function sppRekap() {
   const y = S.f.sppY || thisPeriod().slice(0, 4), cur = thisPeriod();
   const months = Array.from({ length: 12 }, (_, i) => `${y}-${pad(i + 1)}`);
@@ -2464,7 +2589,7 @@ function sppRekap() {
   return `<div class="grid g3">${isOwner() ? `<div class="stat bg-green"><span class="lbl">Terbayar tahun ${y}</span><span class="val num">${rp(paidTot)}</span></div>
     <div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Total tunggakan</span><span class="val num" style="color:var(--red-d)">${rp(grand)}</span><span class="sub">${grandN} bulan belum lunas</span></div>` : `<div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Bulan menunggak</span><span class="val num" style="color:var(--red-d)">${grandN}</span></div>`}
     <div class="stat bg-yellow"><span class="lbl">Siswa menunggak</span><span class="val num">${list.filter(s => months.some(m => m <= cur && isArrear(billOf(s, m)))).length}</span><span class="sub">dari ${list.length} siswa</span></div></div>
-  <div class="card"><div class="card-head"><select class="input" style="max-width:130px" onchange="setF('sppY',this.value)">${[+y - 1, +y, +y + 1].map(v => `<option ${v == y ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="small muted">✓ lunas · ◐ kurang · <span style="color:var(--red)">✗ belum</span> · D deposit · · belum ditagih</span><div class="spacer"></div><button class="btn ghost" onclick="csvSpp('${y}')">${ic('download')} Unduh Excel (CSV)</button></div>
+  <div class="card"><div class="card-head"><select class="input" style="max-width:130px" onchange="setF('sppY',this.value)">${[+y - 1, +y, +y + 1].map(v => `<option ${v == y ? 'selected' : ''}>${v}</option>`).join('')}</select><span class="small muted">✓ lunas · ◐ kurang · <span style="color:var(--red)">✗ belum</span> · D deposit · · belum ditagih</span><div class="spacer"></div><button class="btn ghost" onclick="csvSpp('${y}')">${ic('download')} Unduh Excel</button></div>
   <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th>${months.map(m => `<th class="c">${BULAN[+m.slice(5) - 1].slice(0, 3)}</th>`).join('')}<th class="c">Tunggakan</th>${isOwner() ? '<th class="r">Jumlah</th>' : ''}</tr></thead><tbody>${body || '<tr><td colspan="15"><div class="empty">Belum ada data</div></td></tr>'}</tbody></table></div></div>`;
 }
 function csvSpp(y) {
@@ -2475,12 +2600,12 @@ function csvSpp(y) {
     const c = months.map(m => { const e = billOf(s, m); if (m > cur || (!e.billed && !e.paid)) return '-'; if (e.status === 'lunas') return 'LUNAS ' + e.paid; if (e.status === 'deposit') return 'DEPOSIT ' + e.paid; n++; t += e.sisa; return (e.status === 'kurang' ? 'KURANG ' : 'BELUM ') + e.sisa; });
     if (c.some(v => v !== '-')) rows.push([s.id, s.nama, ...c, n, isOwner() ? t : '', ledgerOf(s).saldo]);
   });
-  downloadFile(`Rekap-Pembayaran-${y}.csv`, toCSV(rows));
+  downloadXlsx(`Rekap-Pembayaran-${y}.xlsx`, rows);
 }
 function sppRiwayat() {
   const q = (S.f.rq || '').toLowerCase();
   const rows = [...D('SPP')].filter(x => x.tanggalBayar).sort((a, b) => (b.tanggalBayar || '').localeCompare(a.tanggalBayar || '') || String(b.noKuitansi).localeCompare(String(a.noKuitansi)));
-  return `<div class="card"><div class="card-head"><input class="input" style="max-width:260px" placeholder="🔍 Cari nama / ortu / paket / no. kuitansi…" value="${esc(S.f.rq || '')}" oninput="S.f.rq=this.value;liveFilter(this,'#rwBody')"><div class="spacer"></div><span class="muted small">${rows.length} transaksi${isOwner() ? ' · ' + rp(sum(rows, x => x.nominal)) : ''}</span><button class="btn ghost" onclick="csvRiwayat()">${ic('download')} CSV</button></div>
+  return `<div class="card"><div class="card-head"><input class="input" style="max-width:260px" placeholder="🔍 Cari nama / ortu / paket / no. kuitansi…" value="${esc(S.f.rq || '')}" oninput="S.f.rq=this.value;liveFilter(this,'#rwBody')"><div class="spacer"></div><span class="muted small">${rows.length} transaksi${isOwner() ? ' · ' + rp(sum(rows, x => x.nominal)) : ''}</span><button class="btn ghost" onclick="csvRiwayat()">${ic('download')} Excel</button></div>
   <div class="table-wrap"><table class="t"><thead><tr><th>Tanggal</th><th>No. Kuitansi</th><th>Terima dari</th><th>Untuk</th><th>Metode</th><th class="r">Jumlah</th><th></th></tr></thead><tbody id="rwBody">
   ${rows.slice(0, 1500).map(x => `<tr${lfAttr([siswaById(x.siswaId).nama, siswaById(x.siswaId).ortu, x.siswaId, x.noKuitansi, x.untuk, fmtDate(x.tanggalBayar), paketNama(siswaById(x.siswaId))].join(' '), 0, q)}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td class="small num"><b>${esc(x.noKuitansi)}</b></td><td><b>${esc(siswaById(x.siswaId).nama)}</b></td><td class="small">${isLes(x) ? fmtPeriod(x.periode) : `<span class="badge b-blue">${esc(x.jenis)}</span> ${esc(x.untuk || '')}`}</td><td>${esc(x.metode)}</td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button>${canPay() ? `<button class="icon-btn" title="Edit (salah tulis)" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7"><div class="empty">Belum ada pembayaran</div></td></tr>'}
   </tbody></table></div></div>`;
@@ -2488,7 +2613,7 @@ function sppRiwayat() {
 function showDocRow(id) {
   const x = D('SPP').find(r => r.id === id), s = siswaById(x.siswaId);
   if (!x.tanggalBayar) return formBayarLain(id);
-  modal('Kuitansi Pembayaran', kuitansiHtml(s, x, S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${esc(s.nama)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waBiayaLain('${id}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, kwCaption(s, x))}${canPay() ? `<button class="icon-btn" title="Edit pembayaran (salah tulis)" onclick="formEditBayar('${id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${id}')">${ic('trash')}</button>` : ''}`, true);
+  modal('Kuitansi Pembayaran', kuitansiHtml(s, kwGabung(x), S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${esc(s.nama)}')">${ic('print')} Cetak / PDF</button><button class="btn ghost" title="Kirim teks saja" onclick="waBiayaLain('${id}')">${ic('wa')} Teks</button>${imgBtn(s.waOrtu, kwCaption(s, kwGabung(x)))}${canPay() ? `<button class="icon-btn" title="Edit pembayaran (salah tulis)" onclick="formEditBayar('${id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${id}')">${ic('trash')}</button>` : ''}`, true);
   prepDocImage('.kw', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi);
 }
 /* koreksi kuitansi yang salah tulis — no. kuitansi tetap, keuangan ikut terhitung ulang otomatis */
@@ -2567,7 +2692,7 @@ function waBiayaLain(id) {
 function csvRiwayat() {
   const rows = [['Tanggal', 'No Kuitansi', 'ID', 'Nama', 'Bulan', 'Untuk', 'Metode', 'Jumlah']];
   [...D('SPP')].filter(x => x.tanggalBayar).sort((a, b) => (a.tanggalBayar || '').localeCompare(b.tanggalBayar || '')).forEach(x => rows.push([x.tanggalBayar, x.noKuitansi, x.siswaId, siswaById(x.siswaId).nama, x.periode, (x.jenis || 'Les') + ' — ' + (x.untuk || ''), x.metode, x.nominal]));
-  downloadFile(`Riwayat-Kuitansi-${todayStr()}.csv`, toCSV(rows));
+  downloadXlsx(`Riwayat-Kuitansi-${todayStr()}.xlsx`, rows);
 }
 
 /* ================= GURU ================= */
@@ -2593,7 +2718,7 @@ function guruTahunan() {
   const tot = ms.map(m => groupSesi(ab.filter(a => a.tanggal.startsWith(m))).length), grand = sum(tot, x => x), mx = Math.max(1, ...tot);
   const gs = D('Guru').filter(g => ms.some(m => cnt[g.id + '|' + m])).map(g => ({ g, n: ms.map(m => cnt[g.id + '|' + m] || 0) })).map(r => Object.assign(r, { t: sum(r.n, x => x) })).sort((a, b) => b.t - a.t || a.g.nama.localeCompare(b.g.nama));
   S._gTh = { y, ms, gs, tot, grand };
-  return `<div class="card"><div class="card-head"><select class="input" style="max-width:140px" onchange="setF('gY',this.value)">${years.map(x => `<option ${x === y ? 'selected' : ''}>${x}</option>`).join('')}</select><span class="small muted">Jumlah sesi mengajar tiap guru per bulan + total semua guru (baris paling bawah).</span><div class="spacer"></div><button class="btn ghost" onclick="csvGuruTahunan()">${ic('download')} CSV</button></div>
+  return `<div class="card"><div class="card-head"><select class="input" style="max-width:140px" onchange="setF('gY',this.value)">${years.map(x => `<option ${x === y ? 'selected' : ''}>${x}</option>`).join('')}</select><span class="small muted">Jumlah sesi mengajar tiap guru per bulan + total semua guru (baris paling bawah).</span><div class="spacer"></div><button class="btn ghost" onclick="csvGuruTahunan()">${ic('download')} Excel</button></div>
     <div class="grid g3 keep" style="grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px">
       <div class="stat bg-green" style="box-shadow:none"><span class="lbl">Total sesi ${y}</span><span class="val num">${grand}</span></div>
       <div class="stat bg-yellow" style="box-shadow:none"><span class="lbl">Rata-rata / bulan</span><span class="val num">${Math.round(grand / Math.max(1, tot.filter(Boolean).length))}</span></div>
@@ -2608,14 +2733,14 @@ function csvGuruTahunan() {
   const rows = [['Guru'].concat(ms.map(m => fmtPeriod(m)), ['Total'])];
   gs.forEach(r => rows.push([r.g.nama].concat(r.n, [r.t])));
   rows.push(['TOTAL semua guru'].concat(tot, [grand]));
-  downloadFile(`Akumulasi-Sesi-Guru-${y}.csv`, toCSV(rows));
+  downloadXlsx(`Akumulasi-Sesi-Guru-${y}.xlsx`, rows);
 }
 function guruRekap() {
   const p = S.f.gP || gajiNow();
   const ab = D('Absensi').filter(a => inGaji(a.tanggal, p));
   const rows = D('Guru').map(g => { const mine = ab.filter(a => a.guruId === g.id); return { g, sesi: groupSesi(mine).length, anak: new Set(mine.map(a => a.siswaId)).size, hadir: mine.length }; }).filter(r => r.sesi || r.g.status !== 'Nonaktif').sort((a, b) => b.sesi - a.sesi || a.g.nama.localeCompare(b.g.nama));
   const t = sesiTotal(p);
-  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('gP',this.value)">${gajiOptions(p)}</select><div class="spacer"></div><button class="btn ghost" onclick="csvGuru('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
+  return sesiTotalCards(p) + `<div class="card"><div class="card-head"><select class="input" style="max-width:320px" onchange="setF('gP',this.value)">${gajiOptions(p)}</select><div class="spacer"></div><button class="btn ghost" onclick="csvGuru('${p}')">${ic('download')} Unduh Excel</button></div>
   <div class="table-wrap"><table class="t"><thead><tr><th>Guru</th><th class="c">Jumlah sesi</th><th class="c">Anak diajar</th><th class="c">Kehadiran siswa</th><th>Jadwal / minggu</th></tr></thead><tbody>
   ${rows.map(r => `<tr><td><b>${esc(r.g.nama)}</b><div class="small muted">${esc(r.g.id)}</div></td><td class="c num"><b>${r.sesi}</b></td><td class="c num">${r.anak}</td><td class="c num">${r.hadir}</td><td class="small">${D('Jadwal').filter(j => j.guruId === r.g.id).length} sesi</td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">Belum ada data</div></td></tr>'}
   </tbody><tfoot><tr style="background:var(--yellow-50)"><td><b>TOTAL semua guru</b></td><td class="c num"><b>${t.sesi}</b></td><td class="c num"><b>${t.anak}</b></td><td class="c num"><b>${t.hadir}</b></td><td></td></tr></tfoot></table></div></div>`;
@@ -2624,7 +2749,7 @@ function csvGuru(p) {
   const rows = [['ID', 'Guru', 'Jumlah sesi', 'Anak diajar', 'Kehadiran siswa']];
   D('Guru').forEach(g => { const mine = D('Absensi').filter(a => a.guruId === g.id && inGaji(a.tanggal, p)); if (mine.length) rows.push([g.id, g.nama, groupSesi(mine).length, new Set(mine.map(a => a.siswaId)).size, mine.length]); });
   const t = sesiTotal(p); rows.push(['', 'TOTAL semua guru', t.sesi, t.anak, t.hadir]);
-  downloadFile(`Rekap-Sesi-Guru-${p}.csv`, toCSV(rows));
+  downloadXlsx(`Rekap-Sesi-Guru-${p}.xlsx`, rows);
 }
 function guruData() {
   const q = (S.f.gq || '').toLowerCase();
@@ -2708,14 +2833,16 @@ function gajiCalc(g, p) {
   Object.values(tr).forEach(t => by[t.key].transport += t.amt);
   const lines = Object.values(by).map(l => ({ nama: l.nama, paket: l.paket, satuan: l.satuan, n: l.n, jam: Math.round(l.jam * 100) / 100, anak: Object.keys(l.ids).length, fee: l.fee, honor: l.honor, transport: l.transport })).sort((a, b) => b.honor - a.honor);
   const pokok = sum(lines, l => l.honor), transport = sum(lines, l => l.transport);
-  const tambahan = tambahanOf(rec), tamb = tambahanTotal(tambahan);
+  const auto = tetapRows(g.id).filter(r => +r.fee).map(r => ({ nama: tetapKet(r), qty: 1, fee: +r.fee, tetap: 1 }));
+  const saved = tambahanOf(rec), names = saved.map(t => pickNorm(t.nama));
+  const tambahan = saved.concat(auto.filter(t => !names.includes(pickNorm(t.nama)))), tamb = tambahanTotal(tambahan);
   const bonus = +(rec && rec.bonus) || 0, pot = +(rec && rec.potongan) || 0;
   return { lines, sesi: sum(lines, l => l.n), pokok, transport, tambahan, tamb, bonus, pot, total: pokok + transport + tamb + bonus - pot, rec, paid: !!(rec && rec.tanggalBayar) };
 }
 function pgGaji() {
   const p = S.f.gjP || addMonths(thisPeriod(), 0), all = S.f.gjAll === '1';
   let rows = D('Guru').map(g => ({ g, c: gajiCalc(g, p) }));
-  if (!all) rows = rows.filter(r => r.c.lines.length || r.c.rec);
+  if (!all) rows = rows.filter(r => r.c.lines.length || r.c.rec || r.c.tamb);
   const so = S.f.gjSort || 'abc', q = S.f.gjQ || '';
   rows.sort(so === 'belum' ? (a, b) => (a.c.paid - b.c.paid) || a.g.nama.localeCompare(b.g.nama) : so === 'total' ? (a, b) => b.c.total - a.c.total : (a, b) => a.g.nama.localeCompare(b.g.nama));
   const tot = sum(rows, r => r.c.total), paid = sum(rows.filter(r => r.c.paid), r => r.c.total);
@@ -2727,7 +2854,7 @@ function pgGaji() {
     <div class="chips"><button class="chip ${!all ? 'on' : ''}" onclick="setF('gjAll','0')">Ada honor</button><button class="chip ${all ? 'on' : ''}" onclick="setF('gjAll','1')">Semua guru</button></div>
     <input class="input" style="max-width:220px" placeholder="🔍 Cari nama guru…" value="${esc(q)}" oninput="S.f.gjQ=this.value;liveFilter(this,'#gjBody')"><span class="small muted" id="gjBodyN"></span>
     <select class="input" style="max-width:170px" title="Urutan" onchange="setF('gjSort',this.value)">${optList([['abc', 'Nama A–Z'], ['belum', 'Belum dibayar dulu'], ['total', 'Total terbesar']], so)}</select>
-    <div class="spacer"></div><button class="btn ghost" onclick="csvGaji('${p}')">${ic('download')} Unduh Excel (CSV)</button></div>
+    <div class="spacer"></div><button class="btn ghost" onclick="csvGaji('${p}')">${ic('download')} Unduh Excel</button></div>
   <p class="small muted" style="margin-bottom:8px">Honor dihitung <b>per sesi</b> dari tabel <b>Fee Tentor</b> (Paket & Fee Tentor): jenis kelas (mengikuti <b>paket anak</b>) × <b>jumlah anak yang hadir</b> × jenjang siswa × durasi · fee khusus tentor didahulukan · + transport privat rumah · + komponen tambahan (admin, bonus, lemburan, tunjangan) − potongan. Saat ditandai <b>Bayar</b>, rincian dikunci jadi slip.</p>
   <div class="table-wrap"><table class="t"><thead><tr><th>Guru</th><th class="c">Pertemuan</th><th class="r">Honor</th><th class="r">Transport</th><th class="r">Tambahan</th><th class="r">Potongan</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody id="gjBody">
   ${rows.map(({ g, c }) => `<tr class="${c.paid || !c.total ? '' : 'unpaid'}"${lfAttr([g.nama, g.id, levelOf(g)].join(' '), 0, q)}><td><b>${esc(g.nama)}</b><div class="small muted">${esc((c.rec && c.paid && c.rec.jenjang) || levelOf(g))}${g.metodeBayar ? ' · ' + esc(g.metodeBayar) + ' ' + esc(g.noRekening || '') : ''}${c.lines.some(l => !l.fee) ? ' · <span style="color:var(--red)">ada fee Rp0</span>' : ''}</div></td>
@@ -2744,6 +2871,7 @@ function formGaji(gid, p) {
   modal(`Tambahan & potongan — ${esc(g.nama)} (${fmtPeriod(p)})`, `<form id="fGj" class="form-grid" onsubmit="event.preventDefault();saveGaji('${gid}','${p}')">
     <div class="field full"><label>Honor mengajar + transport</label><div class="input ro">${rp(c.pokok + c.transport)} · ${c.sesi} pertemuan</div></div>
     <div class="full"><label class="small" style="font-weight:800;color:var(--ink-2)">Komponen tambahan (nama × jumlah × fee)</label><div id="tmbBox" style="margin-top:6px"></div>
+      <span class="hint">Baris bertanda <b>tetap</b> = fee bulanan dari Paket & Fee Tentor, otomatis masuk tiap bulan. Untuk melewatkan bulan ini saja, isi fee 0.</span>
       <div class="row" style="margin-top:6px;gap:6px">${TAMBAHAN_DEF.map(n => `<button type="button" class="chip" onclick="S._tmb.push({nama:'${n}',qty:1,fee:''});tmbRender()">+ ${n}</button>`).join('')}</div></div>
     <div class="field"><label>Potongan (Rp)</label><input class="input" name="potongan" inputmode="numeric" value="${esc(r.potongan || '')}"></div>
     <div class="field"><label>Catatan</label><input class="input" name="catatan" placeholder="contoh: potongan kasbon" value="${esc(r.catatan || '')}"></div>
@@ -2752,13 +2880,14 @@ function formGaji(gid, p) {
 }
 function tmbRender() {
   const el = $('#tmbBox'); if (!el) return;
-  el.innerHTML = S._tmb.map((t, i) => `<div class="row" style="flex-wrap:nowrap;gap:6px;margin-bottom:6px"><input class="input" style="flex:1" value="${esc(t.nama)}" oninput="S._tmb[${i}].nama=this.value" placeholder="nama"><input class="input" style="width:70px" inputmode="decimal" value="${esc(t.qty)}" oninput="S._tmb[${i}].qty=this.value" title="jumlah / meet"><span class="small muted">×</span><input class="input" style="width:110px" inputmode="numeric" value="${esc(t.fee)}" oninput="S._tmb[${i}].fee=digits(this.value)" placeholder="fee"><button type="button" class="icon-btn" onclick="S._tmb.splice(${i},1);tmbRender()">${ic('trash')}</button></div>`).join('') || '<div class="small muted">Belum ada. Klik tombol di bawah untuk menambah.</div>';
+  el.innerHTML = S._tmb.map((t, i) => `<div class="row" style="flex-wrap:nowrap;gap:6px;margin-bottom:6px"><input class="input" style="flex:1" value="${esc(t.nama)}" oninput="S._tmb[${i}].nama=this.value" placeholder="nama"><input class="input" style="width:70px" inputmode="decimal" value="${esc(t.qty)}" oninput="S._tmb[${i}].qty=this.value" title="jumlah / meet"><span class="small muted">×</span><input class="input" style="width:110px" inputmode="numeric" value="${esc(t.fee)}" oninput="S._tmb[${i}].fee=digits(this.value)" placeholder="fee">${t.tetap ? '<span class="badge b-blue" title="Fee bulanan tetap dari Paket & Fee Tentor">tetap</span>' : ''}<button type="button" class="icon-btn" onclick="S._tmb.splice(${i},1);tmbRender()">${ic('trash')}</button></div>`).join('') || '<div class="small muted">Belum ada. Klik tombol di bawah untuk menambah.</div>';
 }
 async function saveGaji(gid, p, extra = {}) {
   const g = guruById(gid);
   const f = $('#fGj') ? formData($('#fGj')) : {};
   if ('potongan' in f) f.potongan = digits(f.potongan);
-  if ($('#fGj') && S._tmb) { f.tambahan = JSON.stringify(S._tmb.filter(t => t.nama && +t.fee).map(t => ({ nama: String(t.nama).trim(), qty: parseFloat(String(t.qty).replace(',', '.')) || 1, fee: +t.fee }))); f.bonus = ''; }
+  if ($('#fGj') && S._tmb) { f.tambahan = JSON.stringify(S._tmb.filter(t => t.nama && (+t.fee || t.tetap)).map(t => Object.assign({ nama: String(t.nama).trim(), qty: parseFloat(String(t.qty).replace(',', '.')) || 1, fee: +t.fee || 0 }, t.tetap ? { tetap: 1 } : {}))); f.bonus = ''; }
+  else f.tambahan = JSON.stringify(gajiCalc(g, p).tambahan);
   const base = Object.assign({ guruId: gid, periode: p, bonus: '', potongan: '', catatan: '', tanggalBayar: '', rincian: '', tambahan: '' }, gajiCalc(g, p).rec || {}, f);
   const c = gajiCalc(g, p);
   const row = Object.assign(base, { pokok: String(c.pokok), transport: String(c.transport), sesi: String(c.sesi), jenjang: c.paid ? (base.jenjang || levelOf(g)) : levelOf(g) }, extra);
@@ -2782,8 +2911,8 @@ function waSlip(gid, p) {
 function csvGaji(p) {
   const rows = [['ID', 'Guru', 'Kelas / anak', 'Paket', 'Pertemuan', 'Jam', 'Fee', 'Honor', 'Transport']];
   const sumRows = [['ID', 'Guru', 'Jenjang', 'Pertemuan', 'Honor', 'Transport', 'Tambahan', 'Potongan', 'Total', 'Tanggal bayar', 'Bayar ke', 'No. rekening', 'Atas nama']];
-  guruAbc().forEach(g => { const c = gajiCalc(g, p); if (!c.lines.length && !c.rec) return; c.lines.forEach(l => rows.push([g.id, g.nama, l.nama, l.paket, l.n, l.jam || '', l.fee, l.honor, l.transport])); c.tambahan.forEach(t => rows.push([g.id, g.nama, t.nama, 'tambahan', t.qty, '', t.fee, t.qty * t.fee, ''])); sumRows.push([g.id, g.nama, levelOf(g), c.sesi, c.pokok, c.transport, c.tamb + c.bonus, c.pot, c.total, c.rec ? c.rec.tanggalBayar : '', g.metodeBayar || '', g.noRekening || '', g.atasNama || '']); });
-  downloadFile(`Gaji-Guru-${p}.csv`, toCSV(sumRows.concat([[]], [['RINCIAN']], rows)));
+  guruAbc().forEach(g => { const c = gajiCalc(g, p); if (!c.lines.length && !c.rec && !c.tamb) return; c.lines.forEach(l => rows.push([g.id, g.nama, l.nama, l.paket, l.n, l.jam || '', l.fee, l.honor, l.transport])); c.tambahan.forEach(t => rows.push([g.id, g.nama, t.nama, 'tambahan', t.qty, '', t.fee, t.qty * t.fee, ''])); sumRows.push([g.id, g.nama, levelOf(g), c.sesi, c.pokok, c.transport, c.tamb + c.bonus, c.pot, c.total, c.rec ? c.rec.tanggalBayar : '', g.metodeBayar || '', g.noRekening || '', g.atasNama || '']); });
+  downloadXlsx(`Gaji-Guru-${p}.xlsx`, sumRows.concat([[]], [['RINCIAN']], rows));
 }
 
 /* ================= REKRUTMEN TENTOR (owner) ================= */
@@ -2825,7 +2954,7 @@ function waTentor(id) {
 function detailTentor(id) {
   const x = D('PendaftarTentor').find(r => r.id === id);
   const row = (l, v) => `<tr><td class="muted" style="width:150px;vertical-align:top">${l}</td><td style="white-space:pre-line">${esc(v || '-')}</td></tr>`;
-  modal(`Calon tentor — ${esc(x.nama)}`, `<table class="t"><tbody>${row('Tanggal daftar', fmtDateLong(x.tanggal))}${row('WhatsApp', x.wa)}${row('Email', x.email)}${row('Pendidikan', x.pendidikan)}${row('Alamat', x.alamat)}${row('Mapel / jenjang', x.mapel)}${row('Pengalaman', x.pengalaman)}${row('Ketersediaan', x.ketersediaan)}${row('Motivasi', x.motivasi)}${row('Status', x.status)}${x.guruId ? row('Akun guru', x.guruId) : ''}</tbody></table>
+  modal(`Calon tentor — ${esc(x.nama)}`, `<table class="t"><tbody>${row('Tanggal daftar', fmtDateLong(x.tanggal))}${row('Tempat, tgl lahir', x.ttl)}${row('WhatsApp', x.wa)}${row('Email', x.email)}${row('Pendidikan', x.pendidikan)}${row('Alamat', x.alamat)}${row('Mapel / jenjang', x.mapel)}${row('Pengalaman', x.pengalaman)}${row('Ketersediaan', x.ketersediaan)}${row('Motivasi', x.motivasi)}${row('Status', x.status)}${x.guruId ? row('Akun guru', x.guruId) : ''}</tbody></table>
     <div class="field" style="margin-top:12px"><label>Catatan owner (hasil interview, dll)</label><textarea class="input" id="ctTentor">${esc(x.catatan || '')}</textarea></div>`,
     `<button class="btn red" style="margin-right:auto" onclick="delTentor('${id}')">${ic('trash')}</button><button class="btn ghost" onclick="closeModal()">Tutup</button><button class="btn" onclick="saveCatTentor('${id}')">Simpan catatan</button>`, true);
 }
@@ -2835,20 +2964,26 @@ function delTentor(id) { confirmBox('Hapus data pendaftar ini?', async () => { a
 /* ================= KEUANGAN (owner) ================= */
 const KEU_KAT = {
   Pemasukan: ['Pemasukan lain-lain'],
-  Pengeluaran: ['Biaya operasional', 'Gaji karyawan', 'Fee akademik', 'Fee admin', 'Fee content creator', 'Bonus', 'Lemburan', 'Pengeluaran lain'],
+  Pengeluaran: ['Biaya operasional', 'Gaji karyawan', 'Pengeluaran lain'], // fee akademik/admin/bonus tentor → Paket & Fee Tentor (masuk gaji guru)
   Simpanan: ['Simpanan hari raya', 'Simpanan bimbel']
 };
-function keuFlow(m) {
-  const spp = D('SPP').filter(x => String(x.tanggalBayar).startsWith(m));
+/* basis laporan: 'tagihan' = les dihitung ke BULAN TAGIHANNYA (tagihan Nov dibayar Des → laporan Nov), gaji guru ke periode honornya.
+   'kas' = menurut tanggal uang diterima/dibayar. Kas besar selalu memakai basis kas (uang yang benar-benar ada). */
+const keuBasis = () => S.f.keuB || 'tagihan';
+function keuFlow(m, basis) {
+  basis = basis || keuBasis();
+  const tg = basis === 'tagihan';
+  const spp = D('SPP').filter(x => x.tanggalBayar && (tg && isLes(x) ? x.periode === m : String(x.tanggalBayar).startsWith(m)));
   const keu = D('Keuangan').filter(x => String(x.tanggal).startsWith(m));
-  const gaji = D('Gaji').filter(x => String(x.tanggalBayar).startsWith(m));
+  const gaji = D('Gaji').filter(x => x.tanggalBayar && (tg ? x.periode === m : String(x.tanggalBayar).startsWith(m)));
+  const lain = tg ? D('SPP').filter(x => x.tanggalBayar && isLes(x) && String(x.tanggalBayar).startsWith(m) && x.periode !== m) : [];
   const lesIn = sum(spp.filter(isLes), x => x.nominal), biayaIn = sum(spp.filter(x => !isLes(x)), x => x.nominal);
   const lainIn = sum(keu.filter(x => x.tipe === 'Pemasukan'), x => x.nominal);
   const byKat = {}; keu.filter(x => x.tipe === 'Pengeluaran').forEach(x => byKat[x.kategori] = (byKat[x.kategori] || 0) + (+x.nominal || 0));
   const simp = {}; keu.filter(x => x.tipe === 'Simpanan').forEach(x => simp[x.kategori] = (simp[x.kategori] || 0) + (+x.nominal || 0));
   const gajiGuru = sum(gaji, x => x.total);
   const totalIn = lesIn + biayaIn + lainIn, totalOut = gajiGuru + sum(Object.values(byKat), v => v), simpNet = sum(Object.values(simp), v => v);
-  return { m, spp, keu, gaji, lesIn, biayaIn, lainIn, byKat, simp, gajiGuru, nGaji: gaji.length, totalIn, totalOut, simpNet, net: totalIn - totalOut - simpNet };
+  return { m, basis, spp, keu, gaji, lain, lainBulan: sum(lain, x => x.nominal), lesIn, biayaIn, lainIn, byKat, simp, gajiGuru, nGaji: gaji.length, totalIn, totalOut, simpNet, laba: totalIn - totalOut, net: totalIn - totalOut - simpNet };
 }
 function keuStart() {
   const st = S.settings.saldoAwalPeriode;
@@ -2860,30 +2995,34 @@ function keuMonth(p) {
   const start = keuStart(); let kas = +S.settings.saldoAwalKas || 0; const simpTot = {};
   let m = start, k = null, guard = 0;
   if (p < start) { k = keuFlow(p); k.kasAwal = kas; k.kasAkhir = kas; k.simpTot = simpTot; return k; }
+  let kasAwal = kas;
   while (m <= p && guard++ < 240) {
-    k = keuFlow(m); k.kasAwal = kas; kas += k.net; k.kasAkhir = kas;
-    Object.keys(k.simp).forEach(c => simpTot[c] = (simpTot[c] || 0) + k.simp[c]);
+    const c = keuFlow(m, 'kas'); kasAwal = kas; kas += c.net;
+    Object.keys(c.simp).forEach(x => simpTot[x] = (simpTot[x] || 0) + c.simp[x]);
     m = addMonths(m, 1);
   }
+  k = keuFlow(p); k.kasAwal = kasAwal; k.kasAkhir = kas; k.kasMasuk = keuFlow(p, 'kas');
   k.simpTot = Object.assign({}, simpTot); return k;
 }
 function pgKeuangan() {
-  const p = S.f.kuP || thisPeriod(), k = keuMonth(p);
+  const p = S.f.kuP || thisPeriod(), k = keuMonth(p), tg = k.basis === 'tagihan';
   const hist = Array.from({ length: 6 }, (_, i) => keuFlow(addMonths(p, i - 5)));
   const mx = Math.max(1, ...hist.map(h => Math.max(h.totalIn, h.totalOut)));
   const row = (l, v, cls = '') => `<div class="keu-row ${cls}"><span>${l}</span><b>${rp(v)}</b></div>`;
   const manual = [...k.keu].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
-  return `<div class="card"><div class="card-head"><select class="input" style="max-width:190px" onchange="setF('kuP',this.value)">${monthOptions(p, 24, 0)}</select><div class="spacer"></div>
-    <button class="btn ghost" onclick="cetakKeu('${p}')">${ic('print')} Laporan bulanan</button><button class="btn ghost" onclick="csvKeu('${p}')">${ic('download')} CSV</button><button class="btn" onclick="formKeu()">${ic('plus')} Catat transaksi</button></div>
-    <p class="small muted">Kas dihitung dari uang yang benar-benar masuk/keluar (tanggal bayar): kuitansi ortu & biaya pendaftaran otomatis masuk, gaji guru otomatis keluar saat ditandai dibayar. Biaya lain dicatat manual.</p></div>
+  return `<div class="card"><div class="card-head"><select class="input" style="max-width:190px" onchange="setF('kuP',this.value)">${monthOptions(p, 24, 0)}</select>
+    <div class="chips"><button class="chip ${tg ? 'on' : ''}" onclick="setF('keuB','tagihan')">Per bulan tagihan</button><button class="chip ${!tg ? 'on' : ''}" onclick="setF('keuB','kas')">Per tanggal bayar (kas)</button></div><div class="spacer"></div>
+    <button class="btn ghost" onclick="pdfKeu('${p}')">${ic('download')} Unduh PDF</button><button class="btn ghost" onclick="cetakKeu('${p}')">${ic('print')} Cetak</button><button class="btn ghost" onclick="csvKeu('${p}')">${ic('download')} Excel</button><button class="btn" onclick="formKeu()">${ic('plus')} Catat transaksi</button></div>
+    <p class="small muted">${tg ? '<b>Per bulan tagihan:</b> pembayaran les dihitung ke bulan tagihannya — tagihan November yang dibayar Desember tetap masuk laporan <b>November</b>; bayar Desember di muka masuk laporan <b>Desember</b>. Gaji guru masuk ke periode honornya. Pendaftaran/buku & transaksi manual menurut tanggalnya.' : '<b>Per tanggal bayar (kas):</b> semua dihitung menurut tanggal uang benar-benar diterima / dibayar.'} Kas besar selalu dihitung dari uang yang benar-benar ada.</p></div>
   <div class="grid g4">
     <div class="stat bg-matcha"><span class="lbl">Pendapatan</span><span class="val num" style="font-size:22px">${rp(k.totalIn)}</span><span class="sub">${fmtPeriod(p)}</span></div>
-    <div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Pengeluaran</span><span class="val num" style="font-size:22px;color:var(--red-d)">${rp(k.totalOut)}</span><span class="sub">gaji guru + operasional + karyawan</span></div>
+    <div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Pengeluaran</span><span class="val num" style="font-size:22px;color:var(--red-d)">${rp(k.totalOut)}</span><span class="sub">gaji guru${tg ? ' (honor ' + BULAN[+p.slice(5) - 1] + ')' : ''} + operasional + karyawan</span></div>
     <div class="stat bg-purple"><span class="lbl">Disimpan</span><span class="val num" style="font-size:22px">${rp(k.simpNet)}</span><span class="sub">hari raya + bimbel bulan ini</span></div>
     <div class="stat bg-yellow"><span class="lbl">Kas besar</span><span class="val num" style="font-size:22px">${rp(k.kasAkhir)}</span><span class="sub">awal bulan ${rp(k.kasAwal)} · <a href="#" onclick="event.preventDefault();formSaldoAwal()">atur saldo awal</a></span></div>
   </div>
   <div class="grid g3" style="align-items:start">
-    <div class="card"><h3>Pendapatan</h3>${row('Les bulanan (kuitansi)', k.lesIn)}${row('Pendaftaran, buku & biaya lain', k.biayaIn)}${row('Pemasukan lain-lain', k.lainIn)}${row('<b>Total pendapatan</b>', k.totalIn)}</div>
+    <div class="card"><h3>Pendapatan</h3>${row(tg ? 'Les (tagihan ' + BULAN[+p.slice(5) - 1] + ')' : 'Les bulanan (kuitansi)', k.lesIn)}${row('Pendaftaran, buku & biaya lain', k.biayaIn)}${row('Pemasukan lain-lain', k.lainIn)}${row('<b>Total pendapatan</b>', k.totalIn)}${row('<b>Laba / rugi</b> (pendapatan − pengeluaran)', k.laba)}
+      ${tg && k.lainBulan ? `<p class="small muted" style="margin-top:8px">ⓘ Uang les diterima di ${BULAN[+p.slice(5) - 1]} untuk bulan lain: <b>${rp(k.lainBulan)}</b> (${k.lain.length} kuitansi) — dihitung di laporan bulan tagihannya, tapi sudah masuk kas.</p>` : ''}</div>
     <div class="card"><h3>Pengeluaran</h3>${row(`Gaji guru (${k.nGaji} slip)`, k.gajiGuru)}${KEU_KAT.Pengeluaran.map(c => row(c, k.byKat[c] || 0)).join('')}${row('<b>Total pengeluaran</b>', k.totalOut)}</div>
     <div class="card"><h3>Simpanan</h3>${KEU_KAT.Simpanan.map(c => `${row(c + ' — bulan ini', k.simp[c] || 0)}${row('Saldo ' + c.toLowerCase(), k.simpTot[c] || 0, 'muted')}`).join('')}
       <div class="row" style="margin-top:10px"><button class="btn sm ghost" onclick="formKeu('','Simpanan')">${ic('plus')} Setor / ambil simpanan</button></div></div>
@@ -2898,7 +3037,7 @@ function pgKeuangan() {
   <p class="small muted" style="margin-bottom:8px">Dari kuitansi pembayaran & slip gaji yang sudah dibayar. Salah tulis? Klik ✏️ untuk <b>edit</b> atau 🗑 untuk hapus — angka Keuangan otomatis ikut berubah.</p>
   <div class="table-wrap"><table class="t"><thead><tr><th>Tanggal</th><th>Sumber</th><th>Keterangan</th><th class="r">Nominal</th><th></th></tr></thead><tbody id="keuAuto">
   ${[...k.spp.map(x => ({ t: x.tanggalBayar, x, kw: 1 })), ...k.gaji.map(x => ({ t: x.tanggalBayar, x }))].sort((a, b) => String(b.t).localeCompare(String(a.t))).map(({ x, kw }) => kw
-    ? `<tr${lfAttr([siswaById(x.siswaId).nama, x.noKuitansi, x.untuk].join(' '))}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td><span class="badge b-green">Kuitansi</span></td><td class="small"><b>${esc(siswaById(x.siswaId).nama)}</b> · ${esc(x.noKuitansi || '')}<div class="muted">${esc(x.untuk || (isLes(x) ? 'Les ' + fmtPeriod(x.periode) : x.jenis))} · ${esc(x.metode || '')}</div></td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap r"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button><button class="icon-btn" title="Edit" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button></td></tr>`
+    ? `<tr${lfAttr([siswaById(x.siswaId).nama, x.noKuitansi, x.untuk].join(' '))}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td><span class="badge b-green">Kuitansi</span></td><td class="small"><b>${esc(siswaById(x.siswaId).nama)}</b> · ${esc(x.noKuitansi || '')}<div class="muted">${esc(x.untuk || (isLes(x) ? 'Les ' + fmtPeriod(x.periode) : x.jenis))} · ${esc(x.metode || '')}${isLes(x) && tg && !String(x.tanggalBayar).startsWith(p) ? ` · <b>dibayar ${fmtDate(x.tanggalBayar)}</b>` : ''}</div></td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap r"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button><button class="icon-btn" title="Edit" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button></td></tr>`
     : `<tr${lfAttr([guruById(x.guruId).nama, 'gaji'].join(' '))}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td><span class="badge b-red">Gaji guru</span></td><td class="small"><b>${esc(guruById(x.guruId).nama)}</b><div class="muted">honor ${esc(fmtGaji(x.periode))}</div></td><td class="r num"><b>−${rp(x.total)}</b></td><td class="nowrap r"><button class="icon-btn" title="Slip" onclick="slipGaji('${x.guruId}','${x.periode}')">${ic('file')}</button><button class="icon-btn" title="Batalkan status dibayar (lalu bisa diedit)" onclick="batalGaji('${x.guruId}','${x.periode}')">${ic('edit')}</button></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">Belum ada transaksi otomatis bulan ini</div></td></tr>'}
   </tbody></table></div></div>`;
 }
@@ -2937,23 +3076,32 @@ function formSaldoAwal() {
 }
 async function saveSettingsObj(o) { try { const r = await call('saveSettings', { settings: o }); S.settings = r.settings; closeModal(); toast('Tersimpan ✓'); renderAdmin(); } catch (e) { toast(e.message, true); } }
 function csvKeu(p) {
-  const k = keuMonth(p), rows = [['Tanggal', 'Tipe', 'Kategori', 'Keterangan', 'Nominal']];
-  k.spp.forEach(x => rows.push([x.tanggalBayar, 'Pemasukan', isLes(x) ? 'Les bulanan' : 'Biaya ' + x.jenis, `${x.noKuitansi} ${siswaById(x.siswaId).nama}`, x.nominal]));
-  k.gaji.forEach(x => rows.push([x.tanggalBayar, 'Pengeluaran', 'Gaji guru', `${guruById(x.guruId).nama} (${fmtPeriod(x.periode)})`, x.total]));
-  k.keu.forEach(x => rows.push([x.tanggal, x.tipe, x.kategori, x.keterangan, x.nominal]));
-  rows.push([], ['', '', 'Total pendapatan', '', k.totalIn], ['', '', 'Total pengeluaran', '', k.totalOut], ['', '', 'Simpanan bulan ini', '', k.simpNet], ['', '', 'Kas awal', '', k.kasAwal], ['', '', 'Kas akhir', '', k.kasAkhir]);
-  downloadFile(`Keuangan-${p}.csv`, toCSV(rows));
+  const k = keuMonth(p), tg = k.basis === 'tagihan';
+  const rows = [[`Laporan Keuangan ${fmtPeriod(p)} — ${tg ? 'per bulan tagihan' : 'per tanggal bayar (kas)'}`], [], ['Tanggal', 'Tipe', 'Kategori', 'Keterangan', 'Bulan tagihan / periode', 'Nominal']];
+  k.spp.forEach(x => rows.push([x.tanggalBayar, 'Pemasukan', isLes(x) ? 'Les' : 'Biaya ' + (x.jenis || ''), `${x.noKuitansi || ''} ${siswaById(x.siswaId).nama}`, isLes(x) ? fmtPeriod(x.periode) : '', +x.nominal || 0]));
+  k.gaji.forEach(x => rows.push([x.tanggalBayar, 'Pengeluaran', 'Gaji guru', guruById(x.guruId).nama, fmtGaji(x.periode), -(+x.total || 0)]));
+  k.keu.forEach(x => rows.push([x.tanggal, x.tipe, x.kategori, x.keterangan || '', '', (x.tipe === 'Pemasukan' ? 1 : -1) * (+x.nominal || 0)]));
+  rows.push([], ['', '', 'RINGKASAN', '', '', ''], ['', '', 'Les', '', '', k.lesIn], ['', '', 'Pendaftaran, buku & biaya lain', '', '', k.biayaIn], ['', '', 'Pemasukan lain-lain', '', '', k.lainIn], ['', '', 'Total pendapatan', '', '', k.totalIn],
+    ['', '', 'Gaji guru', '', '', k.gajiGuru], ...KEU_KAT.Pengeluaran.concat(Object.keys(k.byKat).filter(c => !KEU_KAT.Pengeluaran.includes(c))).map(c => ['', '', c, '', '', k.byKat[c] || 0]), ['', '', 'Total pengeluaran', '', '', k.totalOut],
+    ['', '', 'Laba / rugi', '', '', k.laba], ['', '', 'Disimpan bulan ini', '', '', k.simpNet], ['', '', 'Kas awal', '', '', k.kasAwal], ['', '', 'Kas akhir', '', '', k.kasAkhir]);
+  if (tg && k.lainBulan) rows.push(['', '', `Uang les diterima bulan ini untuk bulan lain (sudah masuk kas)`, '', '', k.lainBulan]);
+  downloadXlsx(`Keuangan-${p}.xlsx`, rows, 'Keuangan ' + p);
 }
-function cetakKeu(p) {
-  const k = keuMonth(p), st = S.settings;
-  const r = (l, v, b) => `<tr><td>${b ? '<b>' + l + '</b>' : l}</td><td style="text-align:right">${b ? '<b>' + rp(v) + '</b>' : rp(v)}</td></tr>`;
-  printHtml(`<div class="inv"><div class="inv-h"><img src="${LOGO}" alt=""><div style="flex:1"><h2>Laporan Keuangan Bulanan</h2><div class="small muted">${esc(st.namaLembaga)} · ${esc(st.alamat || '')}</div></div><div style="text-align:right"><b>${fmtPeriod(p)}</b></div></div>
-    <table>${r('Kas awal bulan', k.kasAwal, 1)}</table><h4 style="margin:10px 0 4px">Pendapatan</h4><table>${r('Les bulanan', k.lesIn)}${r('Pendaftaran, buku & biaya lain', k.biayaIn)}${r('Pemasukan lain-lain', k.lainIn)}${r('Total pendapatan', k.totalIn, 1)}</table>
-    <h4 style="margin:10px 0 4px">Pengeluaran</h4><table>${r('Gaji guru', k.gajiGuru)}${KEU_KAT.Pengeluaran.map(c => r(c, k.byKat[c] || 0)).join('')}${r('Total pengeluaran', k.totalOut, 1)}</table>
-    <h4 style="margin:10px 0 4px">Simpanan</h4><table>${KEU_KAT.Simpanan.map(c => r(c + ' (bulan ini)', k.simp[c] || 0) + r('Saldo ' + c.toLowerCase(), k.simpTot[c] || 0)).join('')}</table>
+function keuDocHtml(p) {
+  const k = keuMonth(p), st = S.settings, tg = k.basis === 'tagihan', bl = BULAN[+p.slice(5) - 1];
+  const r = (l, v, b) => `<tr><td>${b ? '<b>' + l + '</b>' : l}</td><td style="text-align:right">${b ? '<b>' + (v < 0 ? '−' + rp(-v) : rp(v)) + '</b>' : (v < 0 ? '−' + rp(-v) : rp(v))}</td></tr>`;
+  const kats = KEU_KAT.Pengeluaran.concat(Object.keys(k.byKat).filter(c => !KEU_KAT.Pengeluaran.includes(c)));
+  return `<div class="inv"><div class="inv-h"><img src="${LOGO}" alt=""><div style="flex:1"><h2>Laporan Keuangan Bulanan</h2><div class="small muted">${esc(st.namaLembaga)} · ${esc(st.alamat || '')}</div></div><div style="text-align:right"><b>${fmtPeriod(p)}</b><div class="small muted">${tg ? 'per bulan tagihan' : 'per tanggal bayar (kas)'}</div></div></div>
+    <h4 style="margin:10px 0 4px">Pendapatan</h4><table>${r(tg ? 'Les (tagihan ' + bl + ')' : 'Les', k.lesIn)}${r('Pendaftaran, buku & biaya lain', k.biayaIn)}${r('Pemasukan lain-lain', k.lainIn)}${r('Total pendapatan', k.totalIn, 1)}</table>
+    <h4 style="margin:10px 0 4px">Pengeluaran</h4><table>${r(tg ? 'Gaji guru (honor ' + bl + ')' : 'Gaji guru', k.gajiGuru)}${kats.map(c => r(c, k.byKat[c] || 0)).join('')}${r('Total pengeluaran', k.totalOut, 1)}</table>
+    <table style="margin-top:8px">${r('Laba / rugi bulan ini', k.laba, 1)}</table>
+    <h4 style="margin:10px 0 4px">Kas & simpanan</h4><table>${r('Kas awal bulan', k.kasAwal)}${KEU_KAT.Simpanan.map(c => r(c + ' (bulan ini)', k.simp[c] || 0) + r('Saldo ' + c.toLowerCase(), k.simpTot[c] || 0)).join('')}</table>
     <div style="border-radius:14px;background:var(--yellow-50);border:2px solid var(--ink);padding:14px;margin:14px 0;display:flex;align-items:center"><b style="flex:1">Kas besar akhir bulan</b><div class="tot num">${rp(k.kasAkhir)}</div></div>
-    <div class="small muted" style="text-align:right">Dicetak ${fmtDateLong(todayStr())}</div></div>`, 'Laporan Keuangan ' + fmtPeriod(p));
+    ${tg && k.lainBulan ? `<p class="small muted">Catatan: uang les yang diterima di ${bl} untuk bulan lain sebesar ${rp(k.lainBulan)} sudah masuk kas, tetapi dihitung sebagai pendapatan di laporan bulan tagihannya.</p>` : ''}
+    <div class="small muted" style="text-align:right;margin-top:6px">Dibuat ${fmtDateLong(todayStr())}</div></div>`;
 }
+function cetakKeu(p) { printHtml(keuDocHtml(p), 'Laporan Keuangan ' + fmtPeriod(p)); }
+function pdfKeu(p) { htmlToPdf(keuDocHtml(p), `Laporan-Keuangan-${p}.pdf`); }
 
 /* ================= PENGATURAN ================= */
 function pgPengaturan() {
@@ -2989,6 +3137,7 @@ function pgPengaturan() {
       ${f('kota', 'Kota tanda tangan', 'Kaliwungu')}${f('tahunAjaran', 'Tahun ajar', '2026/2027')}
       ${f('noWa', 'No. WhatsApp lembaga (brosur)')}${f('kontak', 'Nama kontak', 'Dian')}
       ${f('waAdmin', 'WA admin (pembayaran)', '0882…')}${f('waAkademik', 'WA admin akademik', '0882…')}
+      ${f('waDaftarMurid', 'WA tujuan setelah daftar murid', WA_DAFTAR_MURID)}${f('waDaftarTentor', 'WA tujuan setelah daftar tentor', WA_DAFTAR_TENTOR)}
       ${f('portalUrl', 'Link portal (untuk WA & pendaftaran)', 'https://…', true)}
       ${f('linkLatihanSoal', 'Link folder latihan soal (Google Drive)', 'https://drive.google.com/…', true)}
       <div class="full"><button class="btn">Simpan Profil</button></div>
@@ -3004,7 +3153,8 @@ function pgPengaturan() {
     </form></div>
   <div class="card"><h3>Cara bayar</h3>
     <form id="fSet5" class="form-grid" onsubmit="event.preventDefault();saveSettings('fSet5')">
-      ${ta('rekening', 'Rekening / e-wallet (satu per baris)', 'Tampil di tagihan, portal orang tua & pesan WA tagihan.')}
+      ${ta('rekening', 'Rekening / e-wallet (satu per baris)', 'Tampil di tagihan, portal orang tua & ikut masuk kalimat pesan WA saat kirim gambar tagihan.')}
+      <div class="field full"><label>Catatan QRIS</label><input class="input" name="catatanQris" value="${esc(s.catatanQris || '')}" placeholder="${esc(QRIS_NOTE_DEF)}"><span class="hint">Tampil di bawah QRIS pada tagihan & portal ortu. Kosong = teks contoh di atas · isi tanda <b>-</b> untuk tanpa catatan.</span></div>
       <div class="full"><button class="btn">Simpan</button></div></form>
     <div class="row" style="margin-top:12px;align-items:flex-start"><div class="bayar-qr"><img src="${s.qris || QRIS_DEFAULT}" alt="QRIS" style="width:150px"><span>QRIS ${s.qris ? '(unggahan)' : '(bawaan)'}</span></div>
       <div class="small muted" style="flex:1">Gambar QRIS tampil di tagihan & portal orang tua.<div class="row" style="margin-top:8px"><label class="btn sm ghost" style="cursor:pointer">${ic('upload')} Ganti QRIS<input type="file" accept="image/*" class="hidden" onchange="uploadQris(this)"></label>${s.qris ? `<button class="btn sm ghost" onclick="hapusTtd('qris')">Pakai bawaan</button>` : ''}</div></div></div></div>
@@ -3602,12 +3752,12 @@ function ortuDoc(per) {
     return;
   }
   const x = e && e.rows[e.rows.length - 1];
-  if (x) { modal('Kuitansi Pembayaran', kuitansiHtml(s, x, S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${fmtPeriod(per)}')">${ic('print')} Cetak / PDF</button>${imgBtn('', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi).replace('Kirim gambar', 'Simpan gambar')}`, true); prepDocImage('.kw', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi); }
+  if (x) { modal('Kuitansi Pembayaran', kuitansiHtml(s, kwGabung(x), S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi ${fmtPeriod(per)}')">${ic('print')} Cetak / PDF</button>${imgBtn('', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi).replace('Kirim gambar', 'Simpan gambar')}`, true); prepDocImage('.kw', 'Kuitansi ' + s.nama + ' ' + x.noKuitansi); }
   else modal('Tagihan Les', tagihanHtml(s, per, +s.tagihan || 0, S.settings), `<button class="btn ghost" onclick="printModal('.inv','Tagihan ${fmtPeriod(per)}')">${ic('print')} Cetak / PDF</button><button class="btn wa" onclick="ortuWaBayar('${per}')">${ic('wa')} Kirim Bukti Bayar</button>`, true);
 }
 function ortuDocRow(id) {
   const x = S.me.SPP.find(v => v.id === id);
-  modal('Kuitansi Pembayaran', kuitansiHtml(S.me.siswa, x, S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi')">${ic('print')} Cetak / PDF</button>${imgBtn('', 'Kuitansi ' + x.noKuitansi).replace('Kirim gambar', 'Simpan gambar')}`, true);
+  modal('Kuitansi Pembayaran', kuitansiHtml(S.me.siswa, kwGabung(x), S.settings), `<button class="btn ghost" onclick="printModal('.kw','Kuitansi')">${ic('print')} Cetak / PDF</button>${imgBtn('', 'Kuitansi ' + x.noKuitansi).replace('Kirim gambar', 'Simpan gambar')}`, true);
   prepDocImage('.kw', 'Kuitansi ' + S.me.siswa.nama + ' ' + x.noKuitansi);
 }
 function ortuLaporan(id) {
@@ -3637,8 +3787,8 @@ function renderDaftarMurid() {
     <div class="info-box small">Dengan mendaftar, saya bersedia mengikuti les dengan disiplin & memenuhi kewajiban.</div>
     <form id="fReg" class="form-grid" onsubmit="event.preventDefault();kirimDaftarMurid()" onchange="if(event.target.name==='paket')regAnak()">
       ${fld('paket', 'Paket belajar', { req: 1, select: PAKET_FORM, full: 1 })}
-      ${fld('nama', 'Nama lengkap murid', { req: 1, full: 1 })}${fld('ortu', 'Nama orang tua', { req: 1 })}
-      ${fld('kelas', 'Kelas', { req: 1, select: KELAS_FORM })}
+      ${fld('nama', 'Nama lengkap murid', { req: 1, full: 1 })}${fld('jk', 'Jenis kelamin', { req: 1, select: ['Laki-laki', 'Perempuan'] })}
+      ${fld('kelas', 'Kelas', { req: 1, select: KELAS_FORM })}${fld('ortu', 'Nama orang tua', { req: 1 })}
       <div class="full" id="regAnak"></div>
       ${fld('sekolah', 'Sekolah', { req: 1, ph: 'contoh: SDN 2 Sukomulyo' })}${fld('tempatLes', 'Tempat les', { req: 1, select: listOf('lokasiList') })}
       ${fld('jadwal', 'Jadwal les yang diinginkan', { req: 1, ph: 'contoh: Rabu & Kamis 17.00' })}
@@ -3653,11 +3803,12 @@ function renderDaftarMurid() {
 function regAnak() {
   const f = $('#fReg'), box = $('#regAnak'), mm = paketKelompok(f.paket.value);
   if (!mm) { box.innerHTML = ''; return; }
-  const old = [...box.querySelectorAll('.reg-anak')].map(r => ({ nama: r.querySelector('[name=anakNama]').value, kelas: r.querySelector('[name=anakKelas]').value, sekolah: r.querySelector('[name=anakSekolah]').value }));
+  const old = [...box.querySelectorAll('.reg-anak')].map(r => ({ nama: r.querySelector('[name=anakNama]').value, kelas: r.querySelector('[name=anakKelas]').value, sekolah: r.querySelector('[name=anakSekolah]').value, jk: r.querySelector('[name=anakJk]').value }));
   const n = Math.max(mm[0] - 1, Math.min(mm[1] - 1, +box.dataset.n || mm[0] - 1)); box.dataset.n = n;
   box.innerHTML = `<div class="info-box small" style="margin-bottom:8px">👥 Paket ini untuk <b>${mm[0]}–${mm[1]} anak</b> (kakak-adik atau tetangga). Isi juga nama anak lainnya — tiap anak dicatat sendiri supaya kehadiran & tagihannya sesuai.</div>
     ${Array.from({ length: n }, (_, i) => { const o = old[i] || {}; return `<div class="reg-anak form-grid" style="border:1.5px dashed var(--line,#ddd);border-radius:12px;padding:10px;margin-bottom:8px">
       <div class="field full"><label>Nama anak ke-${i + 2}${i < mm[0] - 1 ? ' *' : ''}</label><input class="input" name="anakNama" ${i < mm[0] - 1 ? 'required' : ''} value="${esc(o.nama || '')}"></div>
+      <div class="field"><label>Jenis kelamin</label><select class="input" name="anakJk"><option value="">— pilih —</option>${['Laki-laki', 'Perempuan'].map(k => `<option ${o.jk === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
       <div class="field"><label>Kelas</label><select class="input" name="anakKelas"><option value="">— pilih —</option>${KELAS_FORM.map(k => `<option ${o.kelas === k ? 'selected' : ''}>${k}</option>`).join('')}</select></div>
       <div class="field"><label>Sekolah</label><input class="input" name="anakSekolah" value="${esc(o.sekolah || '')}"></div></div>`; }).join('')}
     <div class="row">${n < mm[1] - 1 ? `<button type="button" class="btn sm ghost" onclick="$('#regAnak').dataset.n=${n + 1};regAnak()">${ic('plus')} Tambah anak</button>` : ''}${n > mm[0] - 1 ? `<button type="button" class="btn sm ghost" onclick="$('#regAnak').dataset.n=${n - 1};regAnak()">Kurangi</button>` : ''}</div>`;
@@ -3670,20 +3821,21 @@ function ambilLokasi() {
 }
 async function kirimDaftarMurid() {
   const d = formData($('#fReg'));
-  d.anak = [...document.querySelectorAll('#regAnak .reg-anak')].map(r => ({ nama: r.querySelector('[name=anakNama]').value.trim(), kelas: r.querySelector('[name=anakKelas]').value, sekolah: r.querySelector('[name=anakSekolah]').value.trim() })).filter(x => x.nama);
-  delete d.anakNama; delete d.anakKelas; delete d.anakSekolah;
+  const jkK = v => /^l/i.test(v || '') ? 'L' : /^p/i.test(v || '') ? 'P' : '';
+  d.anak = [...document.querySelectorAll('#regAnak .reg-anak')].map(r => ({ nama: r.querySelector('[name=anakNama]').value.trim(), kelas: r.querySelector('[name=anakKelas]').value, sekolah: r.querySelector('[name=anakSekolah]').value.trim(), jk: jkK(r.querySelector('[name=anakJk]').value) })).filter(x => x.nama);
+  delete d.anakNama; delete d.anakKelas; delete d.anakSekolah; delete d.anakJk; d.jk = jkK(d.jk);
   const mm = paketKelompok(d.paket); if (mm && d.anak.length + 1 < mm[0]) return toast(`Paket ini minimal ${mm[0]} anak — isi nama anak lainnya`, true);
   if (d.anak.length) d.nama = d.nama.trim();
   try { const r = await call('daftarMurid', { data: d }); clearUrl(); S._regMsg = `Assalamu'alaikum admin, saya sudah mendaftarkan ${[d.nama].concat((d.anak || []).map(x => x.nama)).join(', ')} (no. ${r.ids ? r.ids.join(', ') : r.id}) di ${S.settings.namaLembaga || 'Omah Sinau'}.`;
     regShell('Pendaftaran terkirim! 🎉', esc(S.settings.namaLembaga || ''), `<div class="info-box" style="text-align:center"><p>Terima kasih, data <b>${esc([d.nama].concat((d.anak || []).map(x => x.nama)).join(', '))}</b> sudah kami terima.<br>No. pendaftaran: <b>${esc(r.ids ? r.ids.join(', ') : r.id)}</b></p><p class="small" style="margin-top:8px">Admin akan menghubungi WhatsApp orang tua untuk konfirmasi jadwal & mengirim akses Portal Orang Tua.</p></div>
-      <div style="text-align:center;margin-top:12px"><button class="btn wa" onclick="openWa(S.settings.noWa,S._regMsg)">${ic('wa')} Chat Admin</button></div>`);
+      <div style="text-align:center;margin-top:12px"><button class="btn wa" onclick="openWa(S.settings.waDaftarMurid||WA_DAFTAR_MURID,S._regMsg)">${ic('wa')} Konfirmasi ke Admin via WhatsApp</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
 function renderDaftarTentor() {
   regShell('Pendaftaran Tentor', `Bergabung mengajar di ${esc((S.settings || {}).namaLembaga || 'Omah Sinau')}`, `
     <div class="info-box small">Isi data dengan lengkap. Berkas akan direview owner; bila lolos, kamu akan dihubungi lewat WhatsApp untuk jadwal interview.</div>
     <form id="fRegT" class="form-grid" onsubmit="event.preventDefault();kirimDaftarTentor()">
-      ${fld('nama', 'Nama lengkap', { req: 1, full: 1 })}${fld('wa', 'No. WhatsApp', { req: 1, tel: 1 })}${fld('email', 'Email')}
+      ${fld('nama', 'Nama lengkap', { req: 1, full: 1 })}${fld('ttl', 'Tempat, tanggal lahir', { req: 1, full: 1, ph: 'contoh: Kendal, 12 Mei 2002' })}${fld('wa', 'No. WhatsApp', { req: 1, tel: 1 })}${fld('email', 'Email')}
       ${fld('pendidikan', 'Pendidikan sedang/terakhir', { full: 1, ph: 'contoh: S1 Pendidikan Matematika' })}
       ${fld('alamat', 'Alamat rumah', { full: 1 })}
       ${fld('mapel', 'Mapel / jenjang yang bisa diajar', { full: 1, ph: 'contoh: Calistung, Matematika SD–SMP' })}
@@ -3697,7 +3849,9 @@ function renderDaftarTentor() {
 async function kirimDaftarTentor() {
   const d = formData($('#fRegT'));
   try { await call('daftarTentor', { data: d }); clearUrl();
-    regShell('Terima kasih! 🙌', 'Pendaftaran tentor terkirim', `<div class="info-box" style="text-align:center"><p>Data <b>${esc(d.nama)}</b> sudah kami terima.</p><p class="small" style="margin-top:8px">Owner akan mereview berkas dan menghubungi WhatsApp kamu untuk informasi interview.</p></div>`);
+    S._regMsg = `Assalamu'alaikum, saya ${d.nama} sudah mengisi pendaftaran tentor di ${(S.settings || {}).namaLembaga || 'Omah Sinau'}. Mohon informasi selanjutnya 🙏`;
+    regShell('Terima kasih! 🙌', 'Pendaftaran tentor terkirim', `<div class="info-box" style="text-align:center"><p>Data <b>${esc(d.nama)}</b> sudah kami terima.</p><p class="small" style="margin-top:8px">Owner akan mereview berkas dan menghubungi WhatsApp kamu untuk informasi interview.</p></div>
+      <div style="text-align:center;margin-top:12px"><button class="btn wa" onclick="openWa((S.settings||{}).waDaftarTentor||WA_DAFTAR_TENTOR,S._regMsg)">${ic('wa')} Konfirmasi ke Admin via WhatsApp</button></div>`);
   } catch (e) { toast(e.message, true); }
 }
 async function renderDataTentor(token) {
