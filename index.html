@@ -764,10 +764,29 @@ function hitungTagihan(t, abs) {
   const les = t.mode === 'ptm' ? sesi * t.tarif : t.perJam ? Math.round(jam * t.tarif) : t.tarif, transport = t.transport && (sesi > 0 || !t.perJam) ? t.transport : 0;
   return { sesi, jam, les, transport, nominal: les + transport };
 }
-/* o = { pk, tp, abs: kehadiran siswa, spp: pembayaran les siswa, st: pengaturan, upto } */
+/* ---- klasikal (per bulan) masuk di tengah bulan ----
+   Pengaturan → klasikalTengah: 'prorata' (default) = bayar sesuai sisa pertemuan bulan itu,
+   'penuh' = tetap 1 bulan penuh, 'bulanDepan' = bulan masuk gratis, mulai ditagih bulan berikutnya.
+   Hanya untuk siswa yang mulai les sejak PRORATA_SEJAK (tagihan lama tidak berubah). */
+const PRORATA_SEJAK = '2026-12';
+const KLASIKAL_TENGAH = [['prorata', 'Prorata — bayar sesuai sisa pertemuan'], ['penuh', 'Bayar penuh 1 bulan'], ['bulanDepan', 'Bulan masuk gratis, ditagih mulai bulan depan']];
+const klasikalTengah = st => { const v = String((st && st.klasikalTengah) || ''); return KLASIKAL_TENGAH.some(k => k[0] === v) ? v : 'prorata'; };
+/* hitung pertemuan terjadwal (jadwal mingguan) di bulan p: total & mulai tgl `dari` */
+function pertemuanBulan(jd, p, dari) {
+  const [y, m] = p.split('-').map(Number), n = new Date(y, m, 0).getDate(); let total = 0, sisa = 0;
+  for (let d = 1; d <= n; d++) {
+    const ds = `${p}-${pad(d)}`, h = HARI[new Date(y, m - 1, d).getDay()];
+    const k = jd.filter(j => j.tanggal ? j.tanggal === ds : j.hari === h).length;
+    total += k; if (ds >= dari) sisa += k;
+  }
+  if (!total) { total = n; sisa = n - (+dari.slice(8) || 1) + 1; return { total, sisa, hari: true }; }
+  return { total, sisa };
+}
+/* o = { pk, tp, abs: kehadiran siswa, spp: pembayaran les siswa, st: pengaturan, upto, jd: jadwal siswa } */
 function ledgerSiswa(s, o) {
   const t = tarifSiswa(s, o.pk, o.tp), waktu = (o.pk && o.pk.waktuBayar) || 'Awal', upto = o.upto || thisPeriod();
   const abs = o.abs || [], pays = (o.spp || []).filter(x => x.tanggalBayar && (!x.jenis || x.jenis === 'Les'));
+  const tm0 = /^\d{4}-\d{2}-\d{2}/.test(s.tglMulai || '') ? String(s.tglMulai).slice(0, 10) : '';
   let start = (s.tglMulai || '').slice(0, 7);
   const aMin = abs.reduce((m, a) => (!m || a.tanggal < m ? a.tanggal : m), ''), a0 = aMin ? (t.perJam ? gajiPeriodOf(aMin) : aMin.slice(0, 7)) : '';
   const p0 = pays.reduce((m, x) => (!m || x.periode < m ? x.periode : m), '');
@@ -780,7 +799,16 @@ function ledgerSiswa(s, o) {
     const ab = t.perJam ? abs.filter(a => inGaji(a.tanggal, p)) : abs.filter(a => String(a.tanggal).startsWith(p));
     const tag = hitungTagihan(t, ab);
     const aktif = s.status === 'Aktif' || ab.length > 0;
-    const billed = periodBillable(waktu, p, o.st) && (s.tglMulai || '0000').slice(0, 7) <= p && (t.perJam ? ab.length > 0 : aktif) && tag.nominal > 0;
+    let skip = false;
+    if (!t.perJam && tm0 && tm0.slice(0, 7) === p && p >= PRORATA_SEJAK && +tm0.slice(8) > 1) {
+      const cara = klasikalTengah(o.st);
+      if (cara === 'bulanDepan') skip = true;
+      else if (cara === 'prorata') {
+        const pb = pertemuanBulan(o.jd || [], p, tm0);
+        if (pb.sisa < pb.total) { tag.les = Math.round(t.tarif * pb.sisa / pb.total / 1000) * 1000; tag.nominal = tag.les + tag.transport; tag.pro = { sisa: pb.sisa, total: pb.total, hari: !!pb.hari, tgl: tm0 }; }
+      }
+    }
+    const billed = !skip && periodBillable(waktu, p, o.st) && (s.tglMulai || '0000').slice(0, 7) <= p && (t.perJam ? ab.length > 0 : aktif) && tag.nominal > 0;
     const carryIn = carry, due = billed ? Math.max(0, tag.nominal - carryIn) : 0;
     let status = '-';
     if (billed) { status = paid >= due ? 'lunas' : paid > 0 ? 'kurang' : 'belum'; carry = Math.max(0, carryIn + paid - tag.nominal); }
@@ -793,7 +821,9 @@ function ledgerSiswa(s, o) {
 }
 const STATUS_BAYAR = { lunas: ['b-green', '✓ Lunas'], kurang: ['b-orange', '◐ Kurang'], belum: ['b-red', '● Belum bayar'], deposit: ['b-blue', '✓ Dibayar di muka'], '-': ['b-gray', '-'] };
 const bayarBadge = e => { const [c, l] = STATUS_BAYAR[e.status] || STATUS_BAYAR['-']; return `<span class="badge ${c}">${l}</span>${e.status === 'kurang' ? `<div class="small" style="color:var(--red-d)">sisa ${rp(e.sisa)}</div>` : ''}`; };
-const tagihanRincian = e => !e.tag ? '' : `${e.tag.sesi} pertemuan${e.t.perJam && e.t.mode !== 'ptm' ? ` · ${fmtJam(e.tag.jam)} jam` : ''}${e.t.perJam && gajiStart() > 1 ? ` · ${gajiRangeLbl(e.p)}` : ''}`;
+/* keterangan prorata siswa klasikal yang masuk di tengah bulan */
+const proLabel = tag => tag && tag.pro ? `masuk ${fmtDate(tag.pro.tgl)} · ${tag.pro.hari ? `${tag.pro.sisa} dari ${tag.pro.total} hari` : `${tag.pro.sisa} dari ${tag.pro.total} pertemuan`} (prorata)` : '';
+const tagihanRincian = e => !e.tag ? '' : e.tag.pro ? proLabel(e.tag) : `${e.tag.sesi} pertemuan${e.t.perJam && e.t.mode !== 'ptm' ? ` · ${fmtJam(e.tag.jam)} jam` : ''}${e.t.perJam && gajiStart() > 1 ? ` · ${gajiRangeLbl(e.p)}` : ''}`;
 /* label bulan tagihan: privat/home visit memakai periode 26–25 */
 const fmtTagih = (t, p) => t && t.perJam && gajiStart() > 1 ? `${fmtPeriod(p)} (${gajiRangeLbl(p)})` : fmtPeriod(p);
 
@@ -872,7 +902,7 @@ function tagihanHtml(s, periode, e, st) {
       <tr><td class="muted">Jatuh tempo</td><td><b style="color:var(--red)">${fmtDateLong(due)}</b></td></tr>
     </table>
     <table class="lines"><tbody>
-      ${line(`Les ${e.t.perJam ? 'privat' : 'bulanan'} — ${fmtTagih(e.t, periode)}`, e.t.mode === 'ptm' ? `${e.tag.sesi} pertemuan × ${rp(e.t.tarif)}` : e.t.perJam ? `${e.tag.sesi} pertemuan · ${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)}` : 'per bulan', rp(e.tag.les))}
+      ${line(`Les ${e.t.perJam ? 'privat' : 'bulanan'} — ${fmtTagih(e.t, periode)}`, e.t.mode === 'ptm' ? `${e.tag.sesi} pertemuan × ${rp(e.t.tarif)}` : e.t.perJam ? `${e.tag.sesi} pertemuan · ${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)}` : proLabel(e.tag) || 'per bulan', rp(e.tag.les))}
       ${e.tag.transport ? line('Transport', 'per bulan', rp(e.tag.transport)) : ''}
       ${e.carryIn ? line('Deposit / kelebihan bayar sebelumnya', '', '−' + rp(Math.min(e.carryIn, e.tag.nominal))) : ''}
       ${e.paid ? line('Sudah dibayar', e.rows.map(r => esc(r.noKuitansi)).join(', '), '−' + rp(e.paid)) : ''}
@@ -893,9 +923,17 @@ const semLabel = k => { const [ta, n] = String(k).split('-'); return `Semester $
 const semPrev = k => { const [ta, n] = String(k).split('-'); const [y1, y2] = ta.split('/').map(Number); return n === '2' ? `${y1}/${y2}-1` : `${y1 - 1}/${y1}-2`; };
 function semOptions(sel, back = 3) { let k = semKeyOf(thisPeriod()), out = ''; for (let i = 0; i <= back; i++) { out += `<option value="${k}" ${k === sel ? 'selected' : ''}>${semLabel(k)}</option>`; k = semPrev(k); } return out; }
 const periodeLabel = r => isSem(r) ? semLabel(r.periode) : fmtPeriod(r.periode);
-/* laporan bulanan = kumpulan catatan sesi guru bulan itu (+ catatan akademik), dikirim akademik ke ortu */
+/* hasil edit akademik atas catatan sesi guru disimpan di Raport.sesi (JSON) — catatan asli guru TIDAK diubah.
+   { rinci: 'ya' | 'materi', e: { <idCatatan>: { m: materi, d: deskripsi, h: 1 (disembunyikan) } } } */
+function sesiCfg(r) { try { const o = JSON.parse((r && r.sesi) || '{}'); return { rinci: o.rinci === 'materi' ? 'materi' : 'ya', e: o.e || {} }; } catch (e) { return { rinci: 'ya', e: {} }; } }
+const applySesi = (notes, r) => { const c = sesiCfg(r); return notes.filter(n => !(c.e[n.id] && c.e[n.id].h)).map(n => c.e[n.id] ? Object.assign({}, n, { materi: c.e[n.id].m != null ? c.e[n.id].m : n.materi, deskripsi: c.e[n.id].d != null ? c.e[n.id].d : n.deskripsi, diedit: 1 }) : n); };
+/* untuk portal ortu: terapkan edit akademik per bulan */
+const applySesiAll = (notes, raports) => { const by = {}; (raports || []).filter(r => !isSem(r)).forEach(r => by[r.periode] = r); return Object.keys(by).length ? [...new Set(notes.map(n => String(n.tanggal).slice(0, 7)))].flatMap(m => applySesi(notes.filter(n => String(n.tanggal).startsWith(m)), by[m])) : notes; };
+const materiList = notes => [...new Set(notes.map(n => String(n.materi || '').trim()).filter(Boolean))];
+/* laporan bulanan = ringkasan akademik + catatan sesi guru (sudah dirapikan akademik), dikirim akademik ke ortu */
 function laporanHtml(s, r, notes, nSesi, st, guruNama) {
-  const nm = lembagaPendek(st), tgl = r.tanggal || r.dibuat || todayStr();
+  const nm = lembagaPendek(st), tgl = r.tanggal || r.dibuat || todayStr(), cfg = sesiCfg(r);
+  notes = applySesi(notes, r); const mat = materiList(notes);
   return `<div class="raport">
     <div class="rp-head"><img src="${LOGO}" alt=""><div class="rp-titles">
       <div class="t1">LAPORAN BULANAN PERKEMBANGAN BELAJAR</div>
@@ -910,9 +948,11 @@ function laporanHtml(s, r, notes, nSesi, st, guruNama) {
       <tr><td>Periode</td><td>:</td><td>${fmtPeriod(r.periode)}</td></tr>
       <tr><td>Kehadiran</td><td>:</td><td>${esc(r.hadir || nSesi || 0)} pertemuan</td></tr>
     </table>
-    <table class="rp-box"><tr><th>Catatan sesi belajar</th></tr><tr><td>${notes.length ? notes.map(n => `<div style="padding:5px 0;border-bottom:1px dashed #ccc"><b>${fmtDate(n.tanggal)}</b> <span style="color:#777;font-size:12px">· ${esc(guruNama(n))}</span><br>${esc([n.materi, n.deskripsi].filter(Boolean).join(' — '))}</div>`).join('') : '<span style="color:#888">Belum ada catatan sesi bulan ini.</span>'}</td></tr>
-      ${r.hasil ? `<tr><th>Catatan akademik</th></tr><tr><td>${esc(r.hasil)}</td></tr>` : ''}
-      ${r.arahan ? `<tr><th>Arahan belajar di rumah</th></tr><tr><td>${esc(r.arahan)}</td></tr>` : ''}
+    <table class="rp-box">
+      ${r.hasil ? `<tr><th>Catatan akademik</th></tr><tr><td style="white-space:pre-line">${esc(r.hasil)}</td></tr>` : ''}
+      ${cfg.rinci === 'materi' ? `<tr><th>Materi yang dipelajari</th></tr><tr><td>${mat.length ? esc(mat.join(', ')) : '<span style="color:#888">—</span>'}</td></tr>`
+      : `<tr><th>Catatan sesi belajar</th></tr><tr><td style="padding:4px 8px">${notes.length ? notes.map((n, i) => `<div style="display:flex;gap:10px;padding:4px 0;font-size:13px;${i < notes.length - 1 ? 'border-bottom:1px dashed #ccc' : ''}"><b style="white-space:nowrap;min-width:84px">${fmtDate(n.tanggal)}</b><span>${n.materi ? `<b>${esc(n.materi)}</b>${n.deskripsi ? ' — ' : ''}` : ''}${esc(n.deskripsi || '')}</span></div>`).join('') : '<span style="color:#888">Belum ada catatan sesi bulan ini.</span>'}</td></tr>`}
+      ${r.arahan ? `<tr><th>Arahan belajar di rumah</th></tr><tr><td style="white-space:pre-line">${esc(r.arahan)}</td></tr>` : ''}
     </table>
     <div class="rp-date">${esc(st.kota || '')}, ${fmtDateLong(tgl)}</div>
     <div class="rp-sign" style="grid-template-columns:1fr"><div>Akademik Bimbingan Belajar<br>${esc(nm)}<div class="ttd">${st.ttdAkademik ? `<img src="${st.ttdAkademik}" alt="">` : ''}</div>${esc(st.namaAkademik || '')}</div></div>
@@ -1220,7 +1260,7 @@ const Mock = (() => {
     D.Materi = D.Materi.filter(x => x.id !== id); save(); return { ok: true };
   }
   function delSesi(k) { const D = db(); D.Absensi = D.Absensi.filter(r => !(r.guruId === k.guruId && r.tanggal === k.tanggal && String(r.jam || '') === String(k.jam || ''))); save(); return { ok: true }; }
-  function pub(s, noImg) { const o = {}; ['namaLembaga', 'singkatan', 'tagline', 'alamat', 'kota', 'noWa', 'kontak', 'rekening', 'jatuhTempo', 'jatuhTempoAkhir', 'tagihAkhirMulai', 'tahunAjaran', 'portalUrl', 'namaKepala', 'namaAkademik', 'namaPenerima', 'biayaPendaftaran', 'biayaBuku', 'tipeKelas', 'lokasiList', 'mapelList', 'waAdmin', 'waAkademik', 'tglGajiGuru', 'periodeGajiMulai', 'linkLatihanSoal', 'catatanQris', 'waDaftarMurid', 'waDaftarTentor'].concat(noImg ? [] : ['ttdKepala', 'ttdAkademik', 'ttdPenerima', 'qris']).forEach(k => o[k] = s[k]); o.appUrl = ''; return o; }
+  function pub(s, noImg) { const o = {}; ['namaLembaga', 'singkatan', 'tagline', 'alamat', 'kota', 'noWa', 'kontak', 'rekening', 'jatuhTempo', 'jatuhTempoAkhir', 'tagihAkhirMulai', 'tahunAjaran', 'portalUrl', 'namaKepala', 'namaAkademik', 'namaPenerima', 'biayaPendaftaran', 'biayaBuku', 'tipeKelas', 'lokasiList', 'mapelList', 'waAdmin', 'waAkademik', 'tglGajiGuru', 'periodeGajiMulai', 'linkLatihanSoal', 'catatanQris', 'waDaftarMurid', 'waDaftarTentor', 'klasikalTengah'].concat(noImg ? [] : ['ttdKepala', 'ttdAkademik', 'ttdPenerima', 'qris']).forEach(k => o[k] = s[k]); o.appUrl = ''; return o; }
   function tagihan(s) {
     const D = db(); if (+s.sppNominal) return +s.sppNominal;
     const p = D.Paket.find(x => x.id === s.paketId);
@@ -1397,7 +1437,7 @@ const waktuOf = s => (paketById(s.paketId) || {}).waktuBayar || 'Awal';
 function idxBy(t, k) { const c = S._idx || (S._idx = {}), arr = D(t), key = t + k; if (c[key] && c[key].arr === arr && c[key].n === arr.length) return c[key].m; const m = {}; arr.forEach(r => (m[r[k]] = m[r[k]] || []).push(r)); c[key] = { arr, n: arr.length, m }; return m; }
 function ledgerOf(s) {
   const c = S._lg || (S._lg = {}); if (c[s.id]) return c[s.id];
-  return (c[s.id] = ledgerSiswa(s, { pk: paketById(s.paketId), tp: transportPaket(), abs: idxBy('Absensi', 'siswaId')[s.id] || [], spp: (idxBy('SPP', 'siswaId')[s.id] || []).filter(isLes), st: S.settings }));
+  return (c[s.id] = ledgerSiswa(s, { pk: paketById(s.paketId), tp: transportPaket(), abs: idxBy('Absensi', 'siswaId')[s.id] || [], spp: (idxBy('SPP', 'siswaId')[s.id] || []).filter(isLes), st: S.settings, jd: jadwalSiswa(s.id) }));
 }
 const billOf = (s, p) => ledgerOf(s).periods[p] || { p, billed: false, status: '-', tag: { nominal: 0, les: 0, transport: 0, sesi: 0, jam: 0 }, t: tarifSiswa(s, paketById(s.paketId), transportPaket()), carryIn: 0, due: 0, paid: 0, rows: [], sisa: 0 };
 const billedIn = (s, p) => billOf(s, p).billed;
@@ -2293,14 +2333,14 @@ function laporanBulanan() {
   const nBelum = rows.filter(s => !sent(s)).length;
   return `<div class="card"><div class="card-head"><select class="input" style="max-width:200px" onchange="setF('lbP',this.value)">${monthOptions(p, 12, 0)}</select>
     <div class="chips">${[['semua', `Semua (${all.length})`], ['privat', `Privat & HV (${all.filter(isPrivatPkt).length})`], ['belum', `Belum dikirim (${all.filter(s => !sent(s)).length})`], ['terkirim', `Terkirim (${all.filter(sent).length})`]].map(([k, l]) => `<button class="chip ${flt === k ? 'on' : ''}" onclick="setF('lbF','${k}')">${l}</button>`).join('')}</div>
-    <div class="spacer"></div>${nBelum ? `<button class="btn yellow" onclick="kirimSemuaLaporan('${p}','${flt}')">${ic('send')} Kirim semua ke ortu (${nBelum})</button>` : ''}</div>
-  <p class="small muted" style="margin-bottom:8px">Laporan bulanan disusun otomatis dari <b>catatan sesi guru</b>. Akademik cek, boleh tambah catatan, lalu <b>Kirim ke ortu</b> → tampil di Portal Orang Tua (catatan sesi baru terlihat ortu setelah dikirim) & bisa dikirim sebagai gambar lewat WA.</p>
-  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Hadir</th><th class="c">Catatan</th><th>Status</th><th></th></tr></thead><tbody>
-  ${rows.map(s => { const r = rOfJ(s.id, p, 'Bulanan'), n = notesOf(s.id, p).length, h = rpAuto(s, p).hadir; return `<tr>
+    <input class="input" style="max-width:240px" placeholder="🔍 Cari nama siswa / ID / paket…" value="${esc(S.f.lbQ || '')}" oninput="S.f.lbQ=this.value;liveFilter(this,'#lbBody')"><span class="small muted" id="lbBodyN"></span><div class="spacer"></div>${nBelum ? `<button class="btn yellow" onclick="kirimSemuaLaporan('${p}','${flt}')">${ic('send')} Kirim semua ke ortu (${nBelum})</button>` : ''}</div>
+  <p class="small muted" style="margin-bottom:8px">Laporan bulanan disusun otomatis dari <b>catatan sesi guru</b>. Akademik cek lewat ✏️ — tulis ringkasan, <b>rapikan / sembunyikan catatan guru</b> yang kurang pas (tulisan asli guru tetap tersimpan), lalu <b>Kirim ke ortu</b> → tampil di Portal Orang Tua (catatan sesi baru terlihat ortu setelah dikirim) & bisa dikirim sebagai gambar lewat WA.</p>
+  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Hadir</th><th class="c">Catatan</th><th>Status</th><th></th></tr></thead><tbody id="lbBody">
+  ${rows.map(s => { const r = rOfJ(s.id, p, 'Bulanan'), n = notesOf(s.id, p).length, h = rpAuto(s, p).hadir; return `<tr${lfAttr([s.nama, s.panggilan, s.id, paketNama(s), kelasLabel(s), s.ortu].join(' '), false, S.f.lbQ)}>
     <td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(kelasLabel(s))}</div></td><td class="small">${esc(paketNama(s) || '-')}</td>
     <td class="c num">${h}</td><td class="c num">${n ? n : '<span style="color:var(--red)">0</span>'}</td>
     <td>${r && r.status === 'Terbit' ? `<span class="badge b-green">✓ Terkirim</span><div class="small muted">${fmtDate(r.tanggal)}</div>` : '<span class="badge b-gray">Belum dikirim</span>'}</td>
-    <td class="nowrap r"><button class="btn sm ghost" onclick="viewLaporan('${s.id}','${p}')">${ic('eye')} Lihat</button><button class="icon-btn" title="Catatan akademik" onclick="formLaporan('${s.id}','${p}')">${ic('edit')}</button>${r && r.status === 'Terbit' ? '' : `<button class="btn sm yellow" onclick="kirimLaporan('${s.id}','${p}')">Kirim ke ortu</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6"><div class="empty">Belum ada sesi di bulan ini</div></td></tr>'}
+    <td class="nowrap r"><button class="btn sm ghost" onclick="viewLaporan('${s.id}','${p}')">${ic('eye')} Lihat</button><button class="icon-btn" title="Edit laporan (ringkasan & rapikan catatan guru)" onclick="formLaporan('${s.id}','${p}')">${ic('edit')}</button>${r && r.status === 'Terbit' ? '' : `<button class="btn sm yellow" onclick="kirimLaporan('${s.id}','${p}')">Kirim ke ortu</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6"><div class="empty">Belum ada sesi di bulan ini</div></td></tr>'}
   </tbody></table></div></div>`;
 }
 function laporanRow(sid, p) { const s = siswaById(sid), auto = rpAuto(s, p); return Object.assign({ siswaId: sid, periode: p, jenis: 'Bulanan', kelas: auto.kelas, paket: auto.paket, hadir: auto.hadir, hasil: '', arahan: '', status: 'Draft', guruId: '', tanggal: '' }, rOfJ(sid, p, 'Bulanan') || {}); }
@@ -2308,19 +2348,49 @@ function viewLaporan(sid, p) {
   const s = siswaById(sid), r = laporanRow(sid, p), st = S.settings;
   if (r.status !== 'Terbit') r.hadir = rpAuto(s, p).hadir;
   modal(`Laporan bulanan ${fmtPeriod(p)}${r.status === 'Terbit' ? ' <span class="badge b-green">Terkirim</span>' : ''}`, laporanHtml(s, r, notesOf(sid, p), r.hadir, st, x => guruById(x.guruId).nama),
-    `<button class="btn ghost" onclick="formLaporan('${sid}','${p}')">${ic('edit')} Catatan akademik</button><button class="btn ghost" onclick="printModal('.raport','Laporan ${esc(s.nama)} ${fmtPeriod(p)}')">${ic('print')} Cetak / PDF</button>${r.status === 'Terbit' ? imgBtn(s.waOrtu, `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''}, berikut laporan bulanan perkembangan belajar ${s.nama} bulan ${fmtPeriod(p)} 📚`) : `<button class="btn yellow" onclick="kirimLaporan('${sid}','${p}')">${ic('send')} Kirim ke ortu</button>`}`, true);
+    `<button class="btn ghost" onclick="formLaporan('${sid}','${p}')">${ic('edit')} Edit laporan</button><button class="btn ghost" onclick="printModal('.raport','Laporan ${esc(s.nama)} ${fmtPeriod(p)}')">${ic('print')} Cetak / PDF</button>${r.status === 'Terbit' ? imgBtn(s.waOrtu, `Assalamu'alaikum Bapak/Ibu ${s.ortu || ''}, berikut laporan bulanan perkembangan belajar ${s.nama} bulan ${fmtPeriod(p)} 📚`) : `<button class="btn yellow" onclick="kirimLaporan('${sid}','${p}')">${ic('send')} Kirim ke ortu</button>`}`, true);
   if (r.status === 'Terbit') prepDocImage('.raport', 'Laporan ' + s.nama + ' ' + p);
 }
+function ringkasOtomatis(sid, p) {
+  const s = siswaById(sid), notes = [...document.querySelectorAll('#fLb .sesi-ed')].filter(el => el.querySelector('[data-k=h]').checked).map(el => ({ materi: el.querySelector('[data-k=m]').value }));
+  const mat = materiList(notes), n = rpAuto(s, p).hadir, nm = s.panggilan || String(s.nama).split(' ')[0];
+  const t = `Bulan ${fmtPeriod(p)} ${nm} hadir ${n} pertemuan.${mat.length ? ' Materi yang dipelajari: ' + mat.join(', ') + '.' : ''}`;
+  const ta = $('#fLb [name=hasil]'); ta.value = ta.value.trim() ? ta.value.trim() + '\n' + t : t;
+}
 function formLaporan(sid, p) {
-  const s = siswaById(sid), r = laporanRow(sid, p);
-  modal(`Catatan akademik — ${esc(s.nama)} (${fmtPeriod(p)})`, `<form id="fLb" class="form-grid" onsubmit="event.preventDefault();saveLaporan('${sid}','${p}',false)">
-    <div class="field full"><label>Catatan akademik (opsional)</label><textarea class="input" name="hasil" style="min-height:90px" placeholder="Ringkasan perkembangan bulan ini…">${esc(r.hasil || '')}</textarea></div>
-    <div class="field full"><label>Arahan belajar di rumah (opsional)</label><textarea class="input" name="arahan" style="min-height:70px">${esc(r.arahan || '')}</textarea></div>
-    ${harianRef(sid, p, D('Perkembangan'), x => guruById(x.guruId).nama)}
+  const s = siswaById(sid), r = laporanRow(sid, p), cfg = sesiCfg(r), notes = notesOf(sid, p);
+  modal(`Laporan bulanan — ${esc(s.nama)} (${fmtPeriod(p)})`, `<form id="fLb" class="form-grid" onsubmit="event.preventDefault();saveLaporan('${sid}','${p}',false)">
+    <div class="field full"><label style="display:flex;align-items:center;gap:8px">Catatan akademik (ringkasan untuk ortu) <span class="spacer"></span><button type="button" class="btn sm ghost" onclick="ringkasOtomatis('${sid}','${p}')">✨ Isi ringkasan otomatis</button></label><textarea class="input" name="hasil" style="min-height:80px" placeholder="Ringkasan singkat perkembangan bulan ini…">${esc(r.hasil || '')}</textarea></div>
+    <div class="field full"><label>Arahan belajar di rumah (opsional)</label><textarea class="input" name="arahan" style="min-height:60px">${esc(r.arahan || '')}</textarea></div>
+    <div class="field full"><label>Catatan sesi di laporan</label><select class="input" name="rinci">${optList([['ya', 'Tampilkan catatan per sesi (yang sudah dirapikan di bawah)'], ['materi', 'Ringkas: cukup daftar materi yang dipelajari']], cfg.rinci)}</select></div>
+    <div class="full">${notes.length ? `<b class="small">Catatan sesi dari guru (${notes.length}) — boleh dirapikan; catatan asli guru tidak berubah</b>
+      <div style="max-height:340px;overflow:auto;margin-top:6px">${notes.map(n => { const e = cfg.e[n.id] || {}; return `<div class="sesi-ed" data-id="${esc(n.id)}" style="border:2px solid var(--line,#e5e0cc);border-radius:12px;padding:8px 10px;margin-bottom:8px;background:${e.h ? '#f3f3f3' : 'var(--yellow-50)'}">
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap"><b class="small">${fmtDate(n.tanggal)}</b><span class="small muted">${esc(guruById(n.guruId).nama)}</span><span class="spacer"></span>
+          <label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-k="h" ${e.h ? '' : 'checked'} onchange="this.closest('.sesi-ed').style.background=this.checked?'var(--yellow-50)':'#f3f3f3'"> tampilkan ke ortu</label>
+          <button type="button" class="btn sm ghost" title="Kembalikan ke tulisan asli guru" onclick="sesiAsli(this)">↺ asli</button></div>
+        <input class="input" data-k="m" style="margin-top:6px" placeholder="Materi" value="${esc(e.m != null ? e.m : n.materi || '')}" data-o="${esc(n.materi || '')}">
+        <textarea class="input" data-k="d" style="margin-top:6px;min-height:54px" data-o="${esc(n.deskripsi || '')}">${esc(e.d != null ? e.d : n.deskripsi || '')}</textarea>
+        ${e.m != null || e.d != null ? `<div class="small muted" style="margin-top:4px">Tulisan asli guru: ${esc([n.materi, n.deskripsi].filter(Boolean).join(' — '))}</div>` : ''}</div>`; }).join('')}</div>` : '<div class="small muted">Belum ada catatan sesi dari guru bulan ini.</div>'}</div>
   </form>`, `<button class="btn ghost" onclick="closeModal()">Batal</button><button class="btn ghost" onclick="$('#fLb').requestSubmit()">Simpan</button><button class="btn yellow" onclick="saveLaporan('${sid}','${p}',true)">${ic('send')} Simpan & kirim ke ortu</button>`, true);
 }
+function sesiAsli(btn) { const box = btn.closest('.sesi-ed'); box.querySelectorAll('[data-o]').forEach(el => el.value = el.dataset.o); }
+/* kumpulkan hasil edit akademik dari form (hanya yang berbeda dari tulisan asli / disembunyikan) */
+function sesiFromForm(r) {
+  const cfg = sesiCfg(r), e = {};
+  document.querySelectorAll('#fLb .sesi-ed').forEach(box => {
+    const id = box.dataset.id, m = box.querySelector('[data-k=m]'), d = box.querySelector('[data-k=d]'), h = !box.querySelector('[data-k=h]').checked, o = {};
+    if (m.value.trim() !== m.dataset.o.trim()) o.m = m.value.trim();
+    if (d.value.trim() !== d.dataset.o.trim()) o.d = d.value.trim();
+    if (h) o.h = 1;
+    if (Object.keys(o).length) e[id] = o;
+  });
+  Object.keys(cfg.e).forEach(id => { if (!document.querySelector(`#fLb .sesi-ed[data-id="${CSS.escape(id)}"]`)) e[id] = cfg.e[id]; });
+  const rinci = ($('#fLb [name=rinci]') || {}).value || cfg.rinci;
+  return Object.keys(e).length || rinci !== 'ya' ? JSON.stringify({ rinci, e }) : '';
+}
 async function saveLaporan(sid, p, kirim) {
-  const f = $('#fLb') ? formData($('#fLb')) : {}, r = laporanRow(sid, p);
+  const r = laporanRow(sid, p), f = $('#fLb') ? Object.assign(formData($('#fLb')), { sesi: sesiFromForm(r) }) : {};
+  delete f.rinci;
   const row = Object.assign(r, f, { hadir: rpAuto(siswaById(sid), p).hadir, dibuat: todayStr() }, kirim ? { status: 'Terbit', tanggal: todayStr() } : {});
   try { await saveRow('Raport', row); closeModal(); toast(kirim ? 'Laporan dikirim ke ortu ✓' : 'Tersimpan'); renderAdmin(); if (kirim) viewLaporan(sid, p); } catch (e) { toast(e.message, true); }
 }
@@ -2340,10 +2410,10 @@ function rapotSemester() {
   if (flt === 'belum') rows = list.filter(s => !rOf(s.id)); else if (flt === 'draft') rows = list.filter(s => rOf(s.id) && rOf(s.id).status !== 'Terbit'); else if (flt === 'terbit') rows = list.filter(s => (rOf(s.id) || {}).status === 'Terbit');
   return `<div class="card"><div class="card-head"><select class="input" style="max-width:300px" onchange="setF('rpS',this.value)">${semOptions(p)}</select>
     <div class="chips">${[['semua', `Semua (${list.length})`], ['belum', `Belum (${list.length - terbit - draft})`], ['draft', `Draft guru (${draft})`], ['terbit', `Terbit (${terbit})`]].map(([k, l]) => `<button class="chip ${flt === k ? 'on' : ''}" onclick="setF('rpF','${k}')">${l}</button>`).join('')}</div>
-    <div class="spacer"></div>${draft ? `<button class="btn yellow" onclick="terbitSemua('${p}')">${ic('send')} Terbitkan semua draft (${draft})</button>` : ''}</div>
+    <input class="input" style="max-width:240px" placeholder="🔍 Cari nama siswa / ID / paket…" value="${esc(S.f.rpQ || '')}" oninput="S.f.rpQ=this.value;liveFilter(this,'#rpBody')"><span class="small muted" id="rpBodyN"></span><div class="spacer"></div>${draft ? `<button class="btn yellow" onclick="terbitSemua('${p}')">${ic('send')} Terbitkan semua draft (${draft})</button>` : ''}</div>
   <p class="small muted" style="margin-bottom:8px">Rapot dibuat <b>6 bulan sekali</b> (format Laporan Perkembangan Belajar Anak). Guru menulis draft di Portal Guru → akademik periksa → <b>Terbitkan</b> agar tampil di Portal Orang Tua.</p>
-  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Kehadiran</th><th>Status</th><th>Ditulis</th><th></th></tr></thead><tbody>
-  ${rows.map(s => { const r = rOf(s.id); const a = r || rpAuto(s, p); return `<tr>
+  <div class="table-wrap"><table class="t"><thead><tr><th>Siswa</th><th>Paket</th><th class="c">Kehadiran</th><th>Status</th><th>Ditulis</th><th></th></tr></thead><tbody id="rpBody">
+  ${rows.map(s => { const r = rOf(s.id); const a = r || rpAuto(s, p); return `<tr${lfAttr([s.nama, s.panggilan, s.id, paketNama(s), kelasLabel(s), s.ortu].join(' '), false, S.f.rpQ)}>
     <td><b>${esc(s.nama)}</b><div class="small muted">${esc(s.id)} · ${esc(kelasLabel(s))}</div></td><td class="small">${esc(a.paket || '-')}</td>
     <td class="c num">${esc(a.hadir || 0)}${a.pertemuan ? '/' + esc(a.pertemuan) : ''}</td>
     <td>${!r ? '<span class="badge b-gray">Belum</span>' : r.status === 'Terbit' ? '<span class="badge b-green">✓ Terbit</span>' : '<span class="badge b-orange">Draft</span>'}</td>
@@ -2490,7 +2560,7 @@ function bayarInfo() {
     return { sisa: sum(ms, m => m.n), multi: ms };
   }
   const e = billOf(s, f.periode.value), lg = ledgerOf(s);
-  el.innerHTML = `<div class="info-box small">Tagihan ${fmtPeriod(f.periode.value)}: <b>${rp(e.tag.nominal)}</b>${e.tag.sesi ? ` (${tagihanRincian(e)})` : ''}${e.carryIn ? ` · deposit −${rp(e.carryIn)}` : ''}${e.paid ? ` · sudah dibayar ${rp(e.paid)}` : ''} → <b>sisa ${rp(e.sisa)}</b>${lg.saldo ? `<br>Saldo deposit siswa: ${rp(lg.saldo)}` : ''}</div>`;
+  el.innerHTML = `<div class="info-box small">Tagihan ${fmtPeriod(f.periode.value)}: <b>${rp(e.tag.nominal)}</b>${e.tag.sesi || e.tag.pro ? ` (${tagihanRincian(e)})` : ''}${e.carryIn ? ` · deposit −${rp(e.carryIn)}` : ''}${e.paid ? ` · sudah dibayar ${rp(e.paid)}` : ''} → <b>sisa ${rp(e.sisa)}</b>${lg.saldo ? `<br>Saldo deposit siswa: ${rp(lg.saldo)}` : ''}</div>`;
   return e;
 }
 /* nominal hanya diisi otomatis saat siswa/bulan diganti dan belum diketik manual */
@@ -2974,7 +3044,42 @@ const KEU_KAT = {
 };
 /* basis laporan: 'tagihan' = les dihitung ke BULAN TAGIHANNYA (tagihan Nov dibayar Des → laporan Nov), gaji guru ke periode honornya.
    'kas' = menurut tanggal uang diterima/dibayar. Kas besar selalu memakai basis kas (uang yang benar-benar ada). */
-const keuBasis = () => S.f.keuB || 'tagihan';
+const keuBasis = () => 'kas'; // laporan bulanan memakai 1 basis: per tanggal bayar (kas) + catatan piutang (keuPiutang)
+/* catatan les per bulan untuk laporan kas:
+   • tagihan les bulan ini & dari mana dibayarnya (deposit/bayar di muka bulan lalu, bulan ini, sesudahnya, belum = piutang baru)
+   • uang les yang masuk bulan ini untuk tunggakan bulan lalu / untuk bulan depan
+   • total tunggakan yang masih belum dibayar */
+function keuPiutang(p) {
+  const nx = addMonths(p, 1), now = thisPeriod();
+  const R = { tagihan: 0, nTag: 0, deposit: 0, muka: 0, bulanIni: 0, nanti: 0, piutang: 0, lebih: 0, tunggakanMasuk: 0, depanMasuk: 0, tunggakanLalu: 0, tunggakanLama: 0, biayaBelum: 0,
+    list: { piutang: [], muka: [], tunggakan: [], depan: [], sisaLalu: [] } };
+  D('Siswa').filter(s => s.status !== 'Baru').forEach(s => {
+    const lg = ledgerOf(s), e = lg.periods[p];
+    if (e && e.billed) {
+      const nom = e.tag.nominal, dep = Math.min(e.carryIn, nom);
+      const bef = sum(e.rows.filter(x => String(x.tanggalBayar).slice(0, 7) < p), x => x.nominal);
+      const ini = sum(e.rows.filter(x => String(x.tanggalBayar).startsWith(p)), x => x.nominal);
+      const aft = sum(e.rows.filter(x => String(x.tanggalBayar).slice(0, 7) > p), x => x.nominal);
+      R.tagihan += nom; R.nTag++; R.deposit += dep; R.muka += bef; R.bulanIni += ini; R.nanti += aft; R.piutang += e.sisa;
+      R.lebih += Math.max(0, dep + bef + ini + aft - nom);
+      if (dep + bef > 0) R.list.muka.push([s.nama, dep + bef]);
+      if (e.sisa > 0) R.list.piutang.push([s.nama, e.sisa]);
+    }
+    lg.list.forEach(x => {
+      if (x.p < p) {
+        const m = sum(x.rows.filter(r => String(r.tanggalBayar).startsWith(p)), r => r.nominal);
+        if (m) { R.tunggakanMasuk += m; R.list.tunggakan.push([s.nama + ' (' + fmtPeriod(x.p) + ')', m]); }
+        if (x.sisa > 0) { if (x.p === addMonths(p, -1)) R.tunggakanLalu += x.sisa; else R.tunggakanLama += x.sisa; R.list.sisaLalu.push([s.nama + ' (' + fmtPeriod(x.p) + ')', x.sisa]); }
+      }
+    });
+    const dpn = sum((idxBy('SPP', 'siswaId')[s.id] || []).filter(x => isLes(x) && x.periode >= nx && String(x.tanggalBayar).startsWith(p)), x => x.nominal);
+    if (dpn) { R.depanMasuk += dpn; R.list.depan.push([s.nama, dpn]); }
+  });
+  R.biayaBelum = sum(D('SPP').filter(x => !isLes(x) && !x.tanggalBayar && String(x.periode) <= p && siswaById(x.siswaId).status !== 'Berhenti'), x => x.nominal);
+  R.berjalan = p >= now;
+  Object.values(R.list).forEach(l => l.sort((a, b) => a[0].localeCompare(b[0])));
+  return R;
+}
 function keuFlow(m, basis) {
   basis = basis || keuBasis();
   const tg = basis === 'tagihan';
@@ -3016,9 +3121,9 @@ function pgKeuangan() {
   const row = (l, v, cls = '') => `<div class="keu-row ${cls}"><span>${l}</span><b>${rp(v)}</b></div>`;
   const manual = [...k.keu].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
   return `<div class="card"><div class="card-head"><select class="input" style="max-width:190px" onchange="setF('kuP',this.value)">${monthOptions(p, 24, 0)}</select>
-    <div class="chips"><button class="chip ${tg ? 'on' : ''}" onclick="setF('keuB','tagihan')">Per bulan tagihan</button><button class="chip ${!tg ? 'on' : ''}" onclick="setF('keuB','kas')">Per tanggal bayar (kas)</button></div><div class="spacer"></div>
+    <span class="badge b-blue">Per tanggal bayar</span><div class="spacer"></div>
     <button class="btn ghost" onclick="pdfKeu('${p}')">${ic('download')} Unduh PDF</button><button class="btn ghost" onclick="cetakKeu('${p}')">${ic('print')} Cetak</button><button class="btn ghost" onclick="csvKeu('${p}')">${ic('download')} Excel</button><button class="btn" onclick="formKeu()">${ic('plus')} Catat transaksi</button></div>
-    <p class="small muted">${tg ? '<b>Per bulan tagihan:</b> pembayaran les dihitung ke bulan tagihannya — tagihan November yang dibayar Desember tetap masuk laporan <b>November</b>; bayar Desember di muka masuk laporan <b>Desember</b>. Gaji guru masuk ke periode honornya. Pendaftaran/buku & transaksi manual menurut tanggalnya.' : '<b>Per tanggal bayar (kas):</b> semua dihitung menurut tanggal uang benar-benar diterima / dibayar.'} Kas besar selalu dihitung dari uang yang benar-benar ada.</p></div>
+    <p class="small muted"><b>Per tanggal bayar:</b> semua uang dihitung menurut tanggal benar-benar diterima / dibayar. Tagihan yang belum lunas, tunggakan bulan lalu & uang les yang sudah dibayar di muka ada di <b>Catatan piutang & uang les</b> di bawah.</p></div>
   <div class="grid g4">
     <div class="stat bg-matcha"><span class="lbl">Pendapatan</span><span class="val num" style="font-size:22px">${rp(k.totalIn)}</span><span class="sub">${fmtPeriod(p)}</span></div>
     <div class="stat bg-red"><span class="lbl" style="color:var(--red-d)">Pengeluaran</span><span class="val num" style="font-size:22px;color:var(--red-d)">${rp(k.totalOut)}</span><span class="sub">gaji guru${tg ? ' (honor ' + BULAN[+p.slice(5) - 1] + ')' : ''} + operasional + karyawan</span></div>
@@ -3032,6 +3137,7 @@ function pgKeuangan() {
     <div class="card"><h3>Simpanan</h3>${KEU_KAT.Simpanan.map(c => `${row(c + ' — bulan ini', k.simp[c] || 0)}${row('Saldo ' + c.toLowerCase(), k.simpTot[c] || 0, 'muted')}`).join('')}
       <div class="row" style="margin-top:10px"><button class="btn sm ghost" onclick="formKeu('','Simpanan')">${ic('plus')} Setor / ambil simpanan</button></div></div>
   </div>
+  ${keuPiutangCard(p)}
   <div class="card"><h3>6 bulan terakhir</h3><div class="bar-chart">${hist.map(h => `<div class="bar-col"><div class="bar-pair"><i style="height:${Math.round(h.totalIn / mx * 100)}%;background:var(--green)" title="Masuk ${rp(h.totalIn)}"></i><i style="height:${Math.round(h.totalOut / mx * 100)}%;background:var(--red)" title="Keluar ${rp(h.totalOut)}"></i></div><small>${BULAN[+h.m.slice(5) - 1].slice(0, 3)}</small></div>`).join('')}</div>
     <p class="small muted" style="margin-top:6px"><span class="badge b-green">■ pendapatan</span> <span class="badge b-red">■ pengeluaran</span></p></div>
   <div class="card"><h3>Transaksi manual — ${fmtPeriod(p)}</h3>
@@ -3045,6 +3151,33 @@ function pgKeuangan() {
     ? `<tr${lfAttr([siswaById(x.siswaId).nama, x.noKuitansi, x.untuk].join(' '))}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td><span class="badge b-green">Kuitansi</span></td><td class="small"><b>${esc(siswaById(x.siswaId).nama)}</b> · ${esc(x.noKuitansi || '')}<div class="muted">${esc(x.untuk || (isLes(x) ? 'Les ' + fmtPeriod(x.periode) : x.jenis))} · ${esc(x.metode || '')}${isLes(x) && tg && !String(x.tanggalBayar).startsWith(p) ? ` · <b>dibayar ${fmtDate(x.tanggalBayar)}</b>` : ''}</div></td><td class="r num"><b>${rp(x.nominal)}</b></td><td class="nowrap r"><button class="icon-btn" title="Lihat kuitansi" onclick="showDocRow('${x.id}')">${ic('file')}</button><button class="icon-btn" title="Edit" onclick="formEditBayar('${x.id}')">${ic('edit')}</button><button class="icon-btn" title="Hapus" onclick="delBayar('${x.id}')">${ic('trash')}</button></td></tr>`
     : `<tr${lfAttr([guruById(x.guruId).nama, 'gaji'].join(' '))}><td class="nowrap">${fmtDate(x.tanggalBayar)}</td><td><span class="badge b-red">Gaji guru</span></td><td class="small"><b>${esc(guruById(x.guruId).nama)}</b><div class="muted">honor ${esc(fmtGaji(x.periode))}</div></td><td class="r num"><b>−${rp(x.total)}</b></td><td class="nowrap r"><button class="icon-btn" title="Slip" onclick="slipGaji('${x.guruId}','${x.periode}')">${ic('file')}</button><button class="icon-btn" title="Batalkan status dibayar (lalu bisa diedit)" onclick="batalGaji('${x.guruId}','${x.periode}')">${ic('edit')}</button></td></tr>`).join('') || '<tr><td colspan="5"><div class="empty">Belum ada transaksi otomatis bulan ini</div></td></tr>'}
   </tbody></table></div></div>`;
+}
+/* tabel catatan piutang (dipakai di halaman, PDF/cetak & Excel) */
+function keuPiutangRows(p, R) {
+  const bl = BULAN[+p.slice(5) - 1], lalu = BULAN[+addMonths(p, -1).slice(5) - 1];
+  return [
+    ['h', `Tagihan les ${bl} (${R.nTag} siswa)`, R.tagihan],
+    ['i', `Sudah dibayar sebelum ${bl} (bayar di muka / deposit bulan lalu)`, R.deposit + R.muka, 'muka'],
+    ['i', `Dibayar di bulan ${bl}`, R.bulanIni],
+    R.nanti ? ['i', `Dibayar sesudah ${bl}`, R.nanti] : null,
+    ['r', `Belum dibayar → penambahan piutang ${bl}${R.berjalan ? ' (s.d. hari ini)' : ''}`, R.piutang, 'piutang'],
+    R.lebih ? ['n', `Kelebihan bayar → jadi deposit bulan berikutnya`, R.lebih] : null,
+    ['h', `Uang les masuk di ${bl} untuk bulan lain`, R.tunggakanMasuk + R.depanMasuk],
+    ['i', `Pelunasan tunggakan bulan lalu / sebelumnya`, R.tunggakanMasuk, 'tunggakan'],
+    ['i', `Bayar di muka untuk bulan depan`, R.depanMasuk, 'depan'],
+    ['h', `Tunggakan yang masih belum dibayar (per hari ini)`, R.tunggakanLalu + R.tunggakanLama, 'sisaLalu'],
+    ['i', `Tunggakan ${lalu}`, R.tunggakanLalu],
+    ['i', `Tunggakan bulan-bulan sebelumnya`, R.tunggakanLama],
+    R.biayaBelum ? ['i', `Pendaftaran / buku belum dibayar`, R.biayaBelum] : null
+  ].filter(Boolean);
+}
+function keuPiutangCard(p) {
+  const R = keuPiutang(p), rows = keuPiutangRows(p, R);
+  const det = k => R.list[k] && R.list[k].length ? `<details style="margin:2px 0 6px 18px"><summary class="small" style="cursor:pointer;color:var(--blue-d,#1d4ed8)">lihat ${R.list[k].length} siswa</summary><div class="small" style="columns:2;column-gap:20px;margin-top:4px">${R.list[k].map(([n, v]) => `<div>${esc(n)} — <b>${rp(v)}</b></div>`).join('')}</div></details>` : '';
+  return `<div class="card"><h3>Catatan piutang & uang les — ${fmtPeriod(p)}</h3>
+    <p class="small muted" style="margin-bottom:6px">Pelengkap laporan per tanggal bayar: tagihan les bulan ini dibayar dari mana, uang les yang masuk untuk bulan lain, dan tunggakan yang belum lunas.</p>
+    ${rows.map(([t, l, v, k]) => `<div class="keu-row ${t === 'i' ? 'muted' : ''}" style="${t === 'h' ? 'margin-top:8px;border-top:2px solid var(--ink);padding-top:6px' : t === 'i' ? 'padding-left:18px' : ''}${t === 'r' ? ';color:var(--red-d)' : ''}"><span>${t === 'h' || t === 'r' ? '<b>' + l + '</b>' : l}</span><b>${rp(v)}</b></div>${k ? det(k) : ''}`).join('')}
+  </div>`;
 }
 function formKeu(id, tipe) {
   const x = id ? D('Keuangan').find(r => r.id === id) : { tanggal: todayStr(), tipe: tipe || 'Pengeluaran', kategori: '', nominal: '', keterangan: '', metode: 'Tunai' };
@@ -3090,6 +3223,12 @@ function csvKeu(p) {
     ['', '', 'Gaji guru', '', '', k.gajiGuru], ...KEU_KAT.Pengeluaran.concat(Object.keys(k.byKat).filter(c => !KEU_KAT.Pengeluaran.includes(c))).map(c => ['', '', c, '', '', k.byKat[c] || 0]), ['', '', 'Total pengeluaran', '', '', k.totalOut],
     ['', '', 'Laba / rugi', '', '', k.laba], ['', '', 'Disimpan bulan ini', '', '', k.simpNet], ['', '', 'Kas awal', '', '', k.kasAwal], ['', '', 'Kas akhir', '', '', k.kasAkhir]);
   if (tg && k.lainBulan) rows.push(['', '', `Uang les diterima bulan ini untuk bulan lain (sudah masuk kas)`, '', '', k.lainBulan]);
+  const R = keuPiutang(p);
+  rows.push([], ['', '', 'CATATAN PIUTANG & UANG LES', '', '', '']);
+  keuPiutangRows(p, R).forEach(([t, l, v]) => rows.push(['', '', (t === 'i' ? '   ' : '') + l, '', '', v]));
+  [['piutang', 'Piutang baru bulan ini'], ['sisaLalu', 'Tunggakan belum dibayar'], ['tunggakan', 'Pelunasan tunggakan diterima bulan ini'], ['muka', 'Tagihan bulan ini yang sudah dibayar di muka'], ['depan', 'Bayar di muka untuk bulan depan']].forEach(([key, lbl]) => {
+    if (!R.list[key].length) return; rows.push([], ['', '', lbl.toUpperCase(), '', '', '']); R.list[key].forEach(([n, v]) => rows.push(['', '', n, '', '', v]));
+  });
   downloadXlsx(`Keuangan-${p}.xlsx`, rows, 'Keuangan ' + p);
 }
 function keuDocHtml(p) {
@@ -3102,8 +3241,14 @@ function keuDocHtml(p) {
     <table style="margin-top:8px">${r('Laba / rugi bulan ini', k.laba, 1)}</table>
     <h4 style="margin:10px 0 4px">Kas & simpanan</h4><table>${r('Kas awal bulan', k.kasAwal)}${KEU_KAT.Simpanan.map(c => r(c + ' (bulan ini)', k.simp[c] || 0) + r('Saldo ' + c.toLowerCase(), k.simpTot[c] || 0)).join('')}</table>
     <div style="border-radius:14px;background:var(--yellow-50);border:2px solid var(--ink);padding:14px;margin:14px 0;display:flex;align-items:center"><b style="flex:1">Kas besar akhir bulan</b><div class="tot num">${rp(k.kasAkhir)}</div></div>
-    ${tg && k.lainBulan ? `<p class="small muted">Catatan: uang les yang diterima di ${bl} untuk bulan lain sebesar ${rp(k.lainBulan)} sudah masuk kas, tetapi dihitung sebagai pendapatan di laporan bulan tagihannya.</p>` : ''}
+    ${keuPiutangDoc(p)}
     <div class="small muted" style="text-align:right;margin-top:6px">Dibuat ${fmtDateLong(todayStr())}</div></div>`;
+}
+function keuPiutangDoc(p) {
+  const R = keuPiutang(p), rows = keuPiutangRows(p, R);
+  const lst = (k, lbl) => R.list[k].length ? `<div style="margin-top:6px;font-size:12px"><b>${lbl}:</b> ${R.list[k].map(([n, v]) => `${esc(n)} ${rp(v)}`).join(' · ')}</div>` : '';
+  return `<h4 style="margin:12px 0 4px">Catatan piutang & uang les</h4><table>${rows.map(([t, l, v]) => `<tr><td style="${t === 'i' ? 'padding-left:18px;color:#555' : ''}">${t === 'i' ? l : '<b>' + l + '</b>'}</td><td style="text-align:right">${t === 'i' ? rp(v) : '<b>' + rp(v) + '</b>'}</td></tr>`).join('')}</table>
+    ${lst('piutang', 'Piutang baru bulan ini')}${lst('sisaLalu', 'Tunggakan belum dibayar')}`;
 }
 function cetakKeu(p) { printHtml(keuDocHtml(p), 'Laporan Keuangan ' + fmtPeriod(p)); }
 function pdfKeu(p) { htmlToPdf(keuDocHtml(p), `Laporan-Keuangan-${p}.pdf`); }
@@ -3153,6 +3298,7 @@ function pgPengaturan() {
       ${f('jatuhTempo', 'Klasikal — jatuh tempo tgl', '15')}${f('tglGajiGuru', 'Honor tentor dibayar tgl', '30')}
       <div class="field"><label>Periode honor tentor mulai tgl</label><input class="input" name="periodeGajiMulai" inputmode="numeric" value="${esc(S.settings.periodeGajiMulai || '26')}" placeholder="26"><span class="hint">26 = tgl 26 bulan lalu s/d tgl 25 (mis. honor November = 26 Okt–25 Nov). Isi 1 = bulan penuh.</span></div>
       ${f('tagihAkhirMulai', 'Privat & home visit — tagihan mulai tgl', '25')}${f('jatuhTempoAkhir', 'Privat & home visit — jatuh tempo tgl', '27')}
+      <div class="field full"><label>Klasikal — siswa masuk di tengah bulan</label><select class="input" name="klasikalTengah">${optList(KLASIKAL_TENGAH, klasikalTengah(S.settings))}</select><span class="hint">Prorata: tagihan bulan pertama = tarif × sisa pertemuan ÷ pertemuan sebulan (dari jadwal siswa, dibulatkan ke ribuan). Contoh tarif 150rb, 8 pertemuan, masuk saat sisa 5 → 94rb. Berlaku untuk siswa yang mulai les sejak Desember 2026 (dilihat dari <b>Tanggal mulai</b> di data siswa). Mau bayar penuh untuk 1 anak? ubah tanggal mulainya ke tgl 1.</span></div>
       <p class="full hint">Waktu bayar tiap paket (awal / akhir bulan) diatur di menu Paket & Fee Tentor.</p>
       <div class="full"><button class="btn">Simpan</button></div>
     </form></div>
@@ -3690,7 +3836,7 @@ function renderOrtu() {
   const lainBelum = lain.filter(x => !x.tanggalBayar);
   const ab = S.me.Absensi.filter(a => a.tanggal.startsWith(p));
   const rps = [...S.me.Raport].sort((a, b) => b.periode.localeCompare(a.periode));
-  const harian = [...(S.me.Perkembangan || [])].sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+  const harian = applySesiAll(S.me.Perkembangan || [], S.me.Raport).sort((a, b) => b.tanggal.localeCompare(a.tanggal));
   const dueTxt = waktu === 'Akhir' ? `tagihan tgl ${st.tagihAkhirMulai || 25}, jatuh tempo tgl ${st.jatuhTempoAkhir || 27}` : `jatuh tempo tgl ${st.jatuhTempo || 15}`;
   const harianItem = h => `<div class="li" style="align-items:flex-start"><div class="avatar" style="background:var(--purple-50)">📝</div><div class="meta"><b>${dayName(h.tanggal)}, ${fmtDate(h.tanggal)} ${h.materi ? `<span class="badge b-purple">${esc(h.materi)}</span>` : ''}</b><div style="white-space:pre-line">${esc(h.deskripsi)}</div><span class="small muted">${esc(h.guruNama || '')}</span></div></div>`;
   let body = '';
@@ -3748,7 +3894,7 @@ function ortuWaBayar(per) {
 }
 function ortuLedger() {
   const s = S.me.siswa;
-  return ledgerSiswa(s, { pk: { satuan: s.paketSatuan || 'Per bulan', harga: s.paketHarga || s.tagihan || 0, waktuBayar: s.waktuBayar || 'Awal' }, tp: { harga: s.transportHarga || 0 }, abs: S.me.Absensi, spp: S.me.SPP, st: S.settings });
+  return ledgerSiswa(s, { pk: { satuan: s.paketSatuan || 'Per bulan', harga: s.paketHarga || s.tagihan || 0, waktuBayar: s.waktuBayar || 'Awal' }, tp: { harga: s.transportHarga || 0 }, abs: S.me.Absensi, spp: S.me.SPP, st: S.settings, jd: S.me.Jadwal || [] }); // jadwal ortu sudah khusus anak ini (siswaIds dikosongkan server)
 }
 function ortuDoc(per) {
   const s = S.me.siswa, e = (S._olg || ortuLedger()).periods[per];
