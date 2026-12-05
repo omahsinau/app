@@ -809,6 +809,8 @@ function ledgerSiswa(s, o) {
       }
     }
     const billed = !skip && periodBillable(waktu, p, o.st) && (s.tglMulai || '0000').slice(0, 7) <= p && (t.perJam ? ab.length > 0 : aktif) && tag.nominal > 0;
+    const potRows = (o.spp || []).filter(x => isPot(x) && x.periode === p);
+    if (billed && potRows.length) { tag.potongan = Math.min(tag.nominal, sum(potRows, x => x.nominal)); tag.potKet = potRows.map(x => x.catatan).filter(Boolean).join('; '); tag.nominal -= tag.potongan; }
     const carryIn = carry, due = billed ? Math.max(0, tag.nominal - carryIn) : 0;
     let status = '-';
     if (billed) { status = paid >= due ? 'lunas' : paid > 0 ? 'kurang' : 'belum'; carry = Math.max(0, carryIn + paid - tag.nominal); }
@@ -904,6 +906,7 @@ function tagihanHtml(s, periode, e, st) {
     <table class="lines"><tbody>
       ${line(`Les ${e.t.perJam ? 'privat' : 'bulanan'} — ${fmtTagih(e.t, periode)}`, e.t.mode === 'ptm' ? `${e.tag.sesi} pertemuan × ${rp(e.t.tarif)}` : e.t.perJam ? `${e.tag.sesi} pertemuan · ${fmtJam(e.tag.jam)} jam × ${rp(e.t.tarif)}` : proLabel(e.tag) || 'per bulan', rp(e.tag.les))}
       ${e.tag.transport ? line('Transport', 'per bulan', rp(e.tag.transport)) : ''}
+      ${e.tag.potongan ? line('Keringanan', esc(e.tag.potKet || ''), '−' + rp(e.tag.potongan)) : ''}
       ${e.carryIn ? line('Deposit / kelebihan bayar sebelumnya', '', '−' + rp(Math.min(e.carryIn, e.tag.nominal))) : ''}
       ${e.paid ? line('Sudah dibayar', e.rows.map(r => esc(r.noKuitansi)).join(', '), '−' + rp(e.paid)) : ''}
     </tbody></table>
@@ -1431,13 +1434,15 @@ const paketPilihan = () => paketSorted().filter(p => p.aktif !== 'Tidak' && p.ka
 const transportPaket = () => D('Paket').find(p => p.kategori === 'Transport' && p.aktif !== 'Tidak');
 const siswaAktif = () => D('Siswa').filter(s => s.status === 'Aktif').sort((a, b) => a.nama.localeCompare(b.nama));
 const isLes = x => !x.jenis || x.jenis === 'Les';
+/* keringanan / potongan tagihan les (jenis 'Potongan'): mengurangi tagihan bulan itu, BUKAN uang masuk, tanpa kuitansi */
+const isPot = x => x.jenis === 'Potongan';
 const payOf = (sid, p) => D('SPP').find(x => x.siswaId === sid && x.periode === p && isLes(x) && x.tanggalBayar);
 const waktuOf = s => (paketById(s.paketId) || {}).waktuBayar || 'Awal';
 /* buku besar per siswa (di-cache per tampilan) */
 function idxBy(t, k) { const c = S._idx || (S._idx = {}), arr = D(t), key = t + k; if (c[key] && c[key].arr === arr && c[key].n === arr.length) return c[key].m; const m = {}; arr.forEach(r => (m[r[k]] = m[r[k]] || []).push(r)); c[key] = { arr, n: arr.length, m }; return m; }
 function ledgerOf(s) {
   const c = S._lg || (S._lg = {}); if (c[s.id]) return c[s.id];
-  return (c[s.id] = ledgerSiswa(s, { pk: paketById(s.paketId), tp: transportPaket(), abs: idxBy('Absensi', 'siswaId')[s.id] || [], spp: (idxBy('SPP', 'siswaId')[s.id] || []).filter(isLes), st: S.settings, jd: jadwalSiswa(s.id) }));
+  return (c[s.id] = ledgerSiswa(s, { pk: paketById(s.paketId), tp: transportPaket(), abs: idxBy('Absensi', 'siswaId')[s.id] || [], spp: (idxBy('SPP', 'siswaId')[s.id] || []).filter(x => isLes(x) || isPot(x)), st: S.settings, jd: jadwalSiswa(s.id) }));
 }
 const billOf = (s, p) => ledgerOf(s).periods[p] || { p, billed: false, status: '-', tag: { nominal: 0, les: 0, transport: 0, sesi: 0, jam: 0 }, t: tarifSiswa(s, paketById(s.paketId), transportPaket()), carryIn: 0, due: 0, paid: 0, rows: [], sisa: 0 };
 const billedIn = (s, p) => billOf(s, p).billed;
@@ -2466,7 +2471,7 @@ function waRaport(id) { viewRaport(id); }
 /* ================= PEMBAYARAN & KUITANSI ================= */
 function pgSPP() {
   const t = S.tab.spp || 'tagihan';
-  const nLain = D('SPP').filter(x => !isLes(x) && !x.tanggalBayar).length;
+  const nLain = D('SPP').filter(x => !isLes(x) && !isPot(x) && !x.tanggalBayar).length;
   return `<div class="row">${tabs('spp', [['tagihan', 'Tagihan Bulanan'], ['lain', `Biaya Pendaftaran & Lain${nLain ? ' (' + nLain + ')' : ''}`], ['rekap', 'Rekap Lunas / Belum'], ['riwayat', 'Riwayat Kuitansi']], 'tagihan')}<div class="spacer"></div><button class="btn" onclick="formBayar()">${ic('plus')} Catat Pembayaran</button></div>` +
     (t === 'tagihan' ? sppTagihan() : t === 'lain' ? biayaLain() : t === 'rekap' ? sppRekap() : sppRiwayat());
 }
@@ -2508,7 +2513,7 @@ function sppTagihan() {
       <td class="r num">${e.paid ? rp(e.paid) : '<span class="muted">—</span>'}${e.rows.length > 1 ? `<div class="small muted">${e.rows.length}× bayar</div>` : ''}</td>
       <td class="small nowrap">${fmtDate(dueDateOf(e.waktu, p, st))}<div class="muted">${e.waktu === 'Akhir' ? 'akhir bulan' : 'awal bulan'}</div></td>
       <td>${bayarBadge(e)}${e.status === 'lunas' && e.carryOut ? `<div class="small" style="color:var(--blue)">deposit ${rp(e.carryOut)}</div>` : ''}</td>
-      <td class="nowrap r">${e.status !== 'lunas' ? `<button class="btn sm" onclick="formBayar('${s.id}','${p}')">Catat Bayar</button> ` : ''}<button class="btn sm ghost" onclick="showDoc('${s.id}','${p}')">${ic('file')} ${e.rows.length ? 'Kuitansi' : 'Tagihan'}</button><button class="icon-btn" title="Riwayat tagihan & pembayaran (cek kenapa belum lunas)" onclick="riwayatTagihan('${s.id}')">${ic('list')}</button><button class="icon-btn" title="Kirim WA" onclick="showDoc('${s.id}','${p}')">${ic('wa')}</button></td>
+      <td class="nowrap r">${e.status !== 'lunas' ? `<button class="btn sm" onclick="formBayar('${s.id}','${p}')">Catat Bayar</button> ` : ''}<button class="btn sm ghost" onclick="showDoc('${s.id}','${p}')">${ic('file')} ${e.rows.length ? 'Kuitansi' : 'Tagihan'}</button><button class="icon-btn" title="Riwayat tagihan & pembayaran (cek kenapa belum lunas)" onclick="riwayatTagihan('${s.id}')">${ic('list')}</button>${e.status === 'kurang' || e.status === 'belum' || e.tag.potongan ? `<button class="icon-btn" title="Keringanan / hapus sisa tagihan" onclick="formPotongan('${s.id}','${p}')">✂️</button>` : ''}<button class="icon-btn" title="Kirim WA" onclick="showDoc('${s.id}','${p}')">${ic('wa')}</button></td>
     </tr>`).join('')}${!rows.some(shown) && !q ? `<tr><td colspan="7"><div class="empty">${flt === 'belum' ? '🎉 Semua tagihan sudah dibayar' : 'Tidak ada data'}</div></td></tr>` : ''}
     </tbody></table></div>
   </div>`;
@@ -2603,6 +2608,30 @@ async function saveBayar() {
   } catch (err) { toast(err.message, true); }
 }
 /* riwayat tagihan per siswa: untuk melacak kenapa tagihan belum lunas (sesi dobel, bulan les salah, harga, deposit) */
+/* keringanan: tagihan bulan itu dikurangi (mis. sisa Rp25.000 tidak perlu dibayar). Tidak dihitung sebagai pemasukan. */
+function formPotongan(sid, p) {
+  const s = siswaById(sid), e = billOf(s, p), ada = (idxBy('SPP', 'siswaId')[sid] || []).filter(x => isPot(x) && x.periode === p);
+  const asli = e.tag.nominal + (e.tag.potongan || 0);
+  modal(`Keringanan tagihan — ${esc(s.nama)}`, `<form id="fPot" class="form-grid" onsubmit="event.preventDefault();savePotongan('${sid}','${p}')">
+    <div class="info-box small full">Bulan <b>${esc(fmtTagih(e.t, p))}</b> · tagihan ${rp(asli)}${e.tag.potongan ? ` · keringanan ${rp(e.tag.potongan)}` : ''} · dibayar ${rp(e.paid + Math.min(e.carryIn, asli))} · <b>sisa ${rp(e.sisa)}</b></div>
+    ${ada.length ? `<div class="full"><b class="small">Keringanan yang sudah dicatat</b>${ada.map(x => `<div class="row small" style="gap:8px;padding:6px 0;border-bottom:1px dashed var(--line,#ddd)"><b>${rp(x.nominal)}</b><span class="muted">${esc(x.catatan || '')}</span><span class="spacer"></span><button type="button" class="btn sm ghost" onclick="delPotongan('${x.id}','${sid}','${p}')">Hapus</button></div>`).join('')}</div>` : ''}
+    ${e.sisa ? `<div class="field"><label>Keringanan (Rp)</label><input class="input" name="nominal" inputmode="numeric" required value="${e.sisa}"><span class="hint">Isi = sisa tagihan → bulan ini jadi lunas.</span></div>
+    <div class="field"><label>Alasan</label><input class="input" name="catatan" required placeholder="mis. sesuai kesepakatan, bayar tidak full"></div>
+    <p class="full hint">Keringanan <b>tidak masuk pemasukan / kas</b> dan tidak membuat kuitansi — hanya mengurangi tagihan bulan ini. Bisa dihapus lagi kapan saja.</p>` : '<p class="full hint">Tagihan bulan ini sudah tidak ada sisa.</p>'}
+  </form>`, `<button class="btn ghost" onclick="closeModal()">Tutup</button>${e.sisa ? `<button class="btn" onclick="$('#fPot').requestSubmit()">Simpan keringanan</button>` : ''}`);
+}
+async function savePotongan(sid, p) {
+  const f = formData($('#fPot')), n = +digits(f.nominal) || 0, e = billOf(siswaById(sid), p);
+  if (n <= 0) return toast('Isi nominal keringanan', true);
+  if (n > e.sisa) return toast(`Keringanan maksimal sisa tagihan ${rp(e.sisa)}`, true);
+  try { await saveRow('SPP', { siswaId: sid, periode: p, nominal: String(n), tanggalBayar: '', metode: '', untuk: 'Keringanan ' + fmtPeriod(p), catatan: f.catatan || '', jenis: 'Potongan' }); toast('Keringanan tersimpan ✓'); closeModal(); renderAdmin(); }
+  catch (er) { toast(er.message, true); }
+}
+function delPotongan(id, sid, p) {
+  confirmBox('Hapus keringanan ini? Tagihan bulan itu kembali seperti semula.', async () => {
+    try { await removeRow('SPP', id); toast('Keringanan dihapus'); renderAdmin(); formPotongan(sid, p); } catch (er) { toast(er.message, true); }
+  });
+}
 function riwayatTagihan(sid) {
   const s = siswaById(sid), lg = ledgerOf(s), t = lg.t, abs = idxBy('Absensi', 'siswaId')[sid] || [], pays = (idxBy('SPP', 'siswaId')[sid] || []).filter(x => x.tanggalBayar && isLes(x));
   const absOf = p => abs.filter(a => t.perJam ? inGaji(a.tanggal, p) : String(a.tanggal).startsWith(p)).sort((a, b) => String(a.tanggal).localeCompare(b.tanggal));
@@ -2613,7 +2642,7 @@ function riwayatTagihan(sid) {
     ${dobel ? '<div class="info-box small" style="border-color:var(--red);margin-top:8px">⚠️ Ada <b>sesi tercatat lebih dari sekali di tanggal yang sama</b> (tanda merah ×2) — tagihan ikut dobel. Hapus sesi dobel di menu Sesi & Kehadiran bila memang hanya 1 pertemuan.</div>' : ''}
     <div class="table-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>Bulan tagihan</th><th>Sesi hadir</th><th class="r">Tagihan</th><th class="r">Deposit masuk</th><th class="r">Dibayar</th><th>Status</th></tr></thead><tbody>
     ${rows.map(e => `<tr><td class="nowrap"><b>${fmtPeriod(e.p)}</b>${t.perJam ? `<div class="small muted">${esc(gajiRangeLbl(e.p))}</div>` : ''}</td><td class="small" style="max-width:260px">${sesiCell(absOf(e.p))}<div class="muted">${esc(tagihanRincian(e))}</div></td>
-      <td class="r num">${e.billed ? rp(e.tag.nominal) : '<span class="muted">belum ditagih</span>'}${e.tag.transport ? `<div class="small muted">incl. transport ${rp(e.tag.transport)}</div>` : ''}</td><td class="r num">${e.carryIn ? rp(e.carryIn) : '-'}</td>
+      <td class="r num">${e.billed ? rp(e.tag.nominal) : '<span class="muted">belum ditagih</span>'}${e.tag.transport ? `<div class="small muted">incl. transport ${rp(e.tag.transport)}</div>` : ''}${e.tag.potongan ? `<div class="small" style="color:var(--blue)">keringanan −${rp(e.tag.potongan)}</div>` : ''}${canPay() && e.billed && (e.sisa || e.tag.potongan) ? `<div><a href="#" class="small" onclick="event.preventDefault();formPotongan('${sid}','${e.p}')">✂️ keringanan</a></div>` : ''}</td><td class="r num">${e.carryIn ? rp(e.carryIn) : '-'}</td>
       <td class="r num">${e.paid ? rp(e.paid) : '-'}${e.rows.map(r => `<div class="small"><a href="#" onclick="event.preventDefault();showDocRow('${r.id}')">${esc(r.noKuitansi || 'kuitansi')}</a> · ${fmtDate(r.tanggalBayar)}</div>`).join('')}</td><td>${bayarBadge(e)}</td></tr>`).join('') || '<tr><td colspan="6"><div class="empty">Belum ada tagihan</div></td></tr>'}
     </tbody></table></div>
     <h4 style="margin:14px 0 6px">Semua pembayaran les</h4>
@@ -2715,7 +2744,7 @@ async function saveEditBayar(id) {
 /* ---- biaya pendaftaran, buku & lain-lain ---- */
 function biayaLain() {
   const flt = S.f.blF || 'belum';
-  let rows = D('SPP').filter(x => !isLes(x));
+  let rows = D('SPP').filter(x => !isLes(x) && !isPot(x));
   const nB = rows.filter(x => !x.tanggalBayar).length;
   if (flt === 'belum') rows = rows.filter(x => !x.tanggalBayar); else if (flt === 'lunas') rows = rows.filter(x => x.tanggalBayar);
   rows.sort((a, b) => (!!a.tanggalBayar - !!b.tanggalBayar) || String(b.periode).localeCompare(String(a.periode)));
@@ -3052,7 +3081,7 @@ const keuBasis = () => 'kas'; // laporan bulanan memakai 1 basis: per tanggal ba
 function keuPiutang(p) {
   const nx = addMonths(p, 1), now = thisPeriod();
   const R = { tagihan: 0, nTag: 0, deposit: 0, muka: 0, bulanIni: 0, nanti: 0, piutang: 0, lebih: 0, tunggakanMasuk: 0, depanMasuk: 0, tunggakanLalu: 0, tunggakanLama: 0, biayaBelum: 0,
-    list: { piutang: [], muka: [], tunggakan: [], depan: [], sisaLalu: [] } };
+    potongan: 0, list: { piutang: [], muka: [], tunggakan: [], depan: [], sisaLalu: [], potongan: [] } };
   D('Siswa').filter(s => s.status !== 'Baru').forEach(s => {
     const lg = ledgerOf(s), e = lg.periods[p];
     if (e && e.billed) {
@@ -3060,6 +3089,7 @@ function keuPiutang(p) {
       const bef = sum(e.rows.filter(x => String(x.tanggalBayar).slice(0, 7) < p), x => x.nominal);
       const ini = sum(e.rows.filter(x => String(x.tanggalBayar).startsWith(p)), x => x.nominal);
       const aft = sum(e.rows.filter(x => String(x.tanggalBayar).slice(0, 7) > p), x => x.nominal);
+      if (e.tag.potongan) { R.potongan += e.tag.potongan; R.list.potongan.push([s.nama, e.tag.potongan]); }
       R.tagihan += nom; R.nTag++; R.deposit += dep; R.muka += bef; R.bulanIni += ini; R.nanti += aft; R.piutang += e.sisa;
       R.lebih += Math.max(0, dep + bef + ini + aft - nom);
       if (dep + bef > 0) R.list.muka.push([s.nama, dep + bef]);
@@ -3075,7 +3105,7 @@ function keuPiutang(p) {
     const dpn = sum((idxBy('SPP', 'siswaId')[s.id] || []).filter(x => isLes(x) && x.periode >= nx && String(x.tanggalBayar).startsWith(p)), x => x.nominal);
     if (dpn) { R.depanMasuk += dpn; R.list.depan.push([s.nama, dpn]); }
   });
-  R.biayaBelum = sum(D('SPP').filter(x => !isLes(x) && !x.tanggalBayar && String(x.periode) <= p && siswaById(x.siswaId).status !== 'Berhenti'), x => x.nominal);
+  R.biayaBelum = sum(D('SPP').filter(x => !isLes(x) && !isPot(x) && !x.tanggalBayar && String(x.periode) <= p && siswaById(x.siswaId).status !== 'Berhenti'), x => x.nominal);
   R.berjalan = p >= now;
   Object.values(R.list).forEach(l => l.sort((a, b) => a[0].localeCompare(b[0])));
   return R;
@@ -3162,6 +3192,7 @@ function keuPiutangRows(p, R) {
     R.nanti ? ['i', `Dibayar sesudah ${bl}`, R.nanti] : null,
     ['r', `Belum dibayar → penambahan piutang ${bl}${R.berjalan ? ' (s.d. hari ini)' : ''}`, R.piutang, 'piutang'],
     R.lebih ? ['n', `Kelebihan bayar → jadi deposit bulan berikutnya`, R.lebih] : null,
+    R.potongan ? ['n', `Keringanan yang diberikan (sudah dikurangkan dari tagihan, bukan pemasukan)`, R.potongan, 'potongan'] : null,
     ['h', `Uang les masuk di ${bl} untuk bulan lain`, R.tunggakanMasuk + R.depanMasuk],
     ['i', `Pelunasan tunggakan bulan lalu / sebelumnya`, R.tunggakanMasuk, 'tunggakan'],
     ['i', `Bayar di muka untuk bulan depan`, R.depanMasuk, 'depan'],
@@ -3831,7 +3862,7 @@ function renderOrtu() {
   const s = S.me.siswa, st = S.settings, p = thisPeriod();
   const t = S.tab.ortu || 'ringkas', waktu = s.waktuBayar || 'Awal';
   const lg = S._olg = ortuLedger();
-  const lain = S.me.SPP.filter(x => x.jenis && x.jenis !== 'Les');
+  const lain = S.me.SPP.filter(x => x.jenis && x.jenis !== 'Les' && !isPot(x));
   const unpaid = lg.list.filter(e => e.status === 'belum' || e.status === 'kurang').map(e => e.p);
   const lainBelum = lain.filter(x => !x.tanggalBayar);
   const ab = S.me.Absensi.filter(a => a.tanggal.startsWith(p));
